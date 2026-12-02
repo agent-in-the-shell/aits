@@ -253,7 +253,7 @@ func TestSessionSearchCwdRecordedUnresolved(t *testing.T) {
 // a filter is not silently widened).
 func TestSessionSearchEmptyFilterFlags(t *testing.T) {
 	for flag, want := range map[string]string{
-		"agent":  "needs an agent (one of: claude, codex)",
+		"agent":  "needs an agent (one of: agy, claude, codex)",
 		"cwd":    "needs a directory",
 		"source": "needs a source (one of: interactive, scripted)",
 	} {

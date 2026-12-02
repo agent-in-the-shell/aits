@@ -1,7 +1,7 @@
 // Command fakevendor stands in for the vendor agent CLIs in tests (P12).
 //
-// It speaks the dialect named by its executable's base name, "claude" or
-// "codex". It reads a scenario name from the file "scenario" next to its
+// It speaks the dialect named by its executable's base name, "agy", "claude"
+// or "codex". It reads a scenario name from the file "scenario" next to its
 // executable, records what it was given to "record.json" in the same
 // directory, and then behaves as the scenario says. The scenario comes from a
 // file, not the environment, because aits filters the environment it passes
@@ -43,6 +43,21 @@ type dialect struct {
 }
 
 var dialects = map[string]dialect{
+	"agy": {
+		start: func() {
+			emit(map[string]any{"event": "init", "conversation_id": sessionID, "init": map[string]any{"cwd": "/p", "permission_mode": "request-review"}})
+		},
+		progress: func() {
+			emit(map[string]any{"event": "step_update", "step_update": map[string]any{"conversation_id": sessionID, "step_index": 1,
+				"state": "DONE", "step_type": "tool", "tool_info": map[string]any{"name": "run_command", "output": "README.md\n"}}})
+		},
+		answer:    func(text string) { emit(agyResult("SUCCESS", text, "", sessionID)) },
+		fail:      func(text string) { emit(agyResult("ERROR", "", text, sessionID)) },
+		noSession: func(text string) { emit(agyResult("SUCCESS", text, "", "")) },
+		missing: func(id string) {
+			os.Stderr.WriteString("Error: conversation \"" + id + "\" not found\n")
+		},
+	},
 	"claude": {
 		start: func() { emit(map[string]any{"type": "system", "subtype": "init", "session_id": sessionID}) },
 		progress: func() {
@@ -108,6 +123,9 @@ func main() {
 		if stdin, err = io.ReadAll(os.Stdin); err != nil {
 			fail(err)
 		}
+	}
+	if filepath.Base(exe) == "agy" && name != "ignore_stdin" {
+		stdin = agyPrompt(stdin)
 	}
 	wd, err := os.Getwd()
 	if err != nil {
@@ -242,6 +260,21 @@ func play(d dialect, scenario, dir, exe string) {
 	case "denial_without_tool": // Claude only
 		d.start()
 		emit(withDenials(claudeResult(false, "fake answer", sessionID), map[string]any{"tool_use_id": "toolu_1"}))
+	case "agy_not_logged_in": // agy only: a headless run with no login it can read (#176)
+		os.Stderr.WriteString("Error: authentication required: run agy in a terminal to sign in\n")
+		emit(agyResult("ERROR", "", "authentication required", ""))
+		os.Exit(1)
+	case "agy_denied": // agy only: actions soft-denied for want of approval; the run still succeeds
+		d.start()
+		r := agyResult("SUCCESS", "fake answer", "", sessionID)
+		r["result"].(map[string]any)["denied_actions"] = []any{map[string]any{"action": "command", "display_name": "Bash"}, map[string]any{"action": "write_file", "display_name": "Edit"}}
+		emit(r)
+		os.Stderr.WriteString("jetski: a tool required the \"command\" permission that headless mode cannot prompt for, so it was auto-denied.\n")
+	case "agy_api_error": // agy only: a model API failure, exit 3 and an AGY_ERROR line
+		d.start()
+		emit(agyResult("ERROR", "", "model unavailable", sessionID))
+		os.Stderr.WriteString(`AGY_ERROR: {"status":"UNAVAILABLE","retryable":true}` + "\n")
+		os.Exit(3)
 	case "unknown_session":
 		d.missing(resumedID())
 		os.Exit(1)
@@ -254,10 +287,10 @@ func play(d dialect, scenario, dir, exe string) {
 }
 
 // resumedID returns the session id the agent was asked to continue: the
-// argument after Claude's --resume or Codex's resume.
+// argument after Claude's --resume, Codex's resume or agy's --conversation.
 func resumedID() string {
 	for i, a := range os.Args[:len(os.Args)-1] {
-		if a == "--resume" || a == "resume" {
+		if a == "--resume" || a == "resume" || a == "--conversation" {
 			return os.Args[i+1]
 		}
 	}
@@ -291,6 +324,33 @@ func withDenials(ev map[string]any, denials ...map[string]any) map[string]any {
 // denial is one refused tool call as Claude Code reports it.
 func denial(tool string) map[string]any {
 	return map[string]any{"tool_name": tool, "tool_use_id": "toolu_1", "tool_input": map[string]any{"file_path": "/tmp/x"}}
+}
+
+// agyResult is agy's result event for one turn.
+func agyResult(status, response, errText, conversation string) map[string]any {
+	r := map[string]any{"conversation_id": conversation, "status": status, "response": response, "num_turns": 1,
+		"usage": map[string]any{"input_tokens": 12, "output_tokens": 3, "thinking_tokens": 2, "cache_read_tokens": 10, "total_tokens": 15}}
+	if errText != "" {
+		r["error"] = errText
+	}
+	return map[string]any{"event": "result", "result": r}
+}
+
+// agyPrompt returns the prompt of the one stream-json user event agy reads on
+// stdin, and fails on anything else, so a test sees the prompt only if aits
+// sent it as agy expects.
+func agyPrompt(stdin []byte) []byte {
+	line, rest, _ := bytes.Cut(stdin, []byte("\n"))
+	var e struct {
+		Event   string `json:"event"`
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	}
+	if len(bytes.TrimSpace(rest)) != 0 || json.Unmarshal(line, &e) != nil || e.Event != "user" {
+		fail(fmt.Errorf("agy stdin is not one user event: %q", stdin))
+	}
+	return []byte(e.Message.Content)
 }
 
 func codexItem(item map[string]any) map[string]any {

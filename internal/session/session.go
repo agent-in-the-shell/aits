@@ -57,8 +57,21 @@ func invalid(format string, a ...any) error {
 	return &InvalidQueryError{Reason: fmt.Sprintf(format, a...)}
 }
 
-// Agents returns the agents whose transcripts are searched, sorted.
-func Agents() []string { return slices.Sorted(maps.Keys(vendors)) }
+// unsearchable maps an agent aits runs but whose transcripts it cannot read
+// to the reason, so the vocabulary stays one (P4) and asking for it is an
+// error rather than an empty answer (P6).
+var unsearchable = map[string]string{
+	"agy": "agy keeps conversations in SQLite with an unpublished schema, so aits cannot search them; " +
+		"continue one by the session_id aits reported, or find it with `agy conversations list` (#176)",
+}
+
+// Agents returns every agent name, sorted: those whose transcripts are
+// searched and those in unsearchable.
+func Agents() []string {
+	names := append(slices.Collect(maps.Keys(vendors)), slices.Collect(maps.Keys(unsearchable))...)
+	slices.Sort(names)
+	return names
+}
 
 func (q Query) validate() error {
 	if len(q.Terms) == 0 {
@@ -66,6 +79,9 @@ func (q Query) validate() error {
 	}
 	if slices.Contains(q.Terms, "") {
 		return invalid("empty search term")
+	}
+	if reason, ok := unsearchable[q.Agent]; ok {
+		return invalid("%s", reason)
 	}
 	if _, ok := vendors[q.Agent]; q.Agent != "" && !ok {
 		return invalid("unknown agent %q (one of: %s)", q.Agent, strings.Join(Agents(), ", "))
@@ -95,5 +111,5 @@ func (q Query) agents() []string {
 	if q.Agent != "" {
 		return []string{q.Agent}
 	}
-	return Agents()
+	return slices.Sorted(maps.Keys(vendors))
 }

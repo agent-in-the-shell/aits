@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>aits: run coding agents from the command line</title>
-<meta name="description" content="aits is one Go binary that runs Claude Code and Codex from the shell, queues their work and finds their past sessions. With --json, every call prints one JSON object. Pre-release, MIT.">
+<meta name="description" content="aits is one Go binary that runs Claude Code, Codex and Antigravity CLI from the shell, queues their work and finds their past sessions. With --json, every call prints one JSON object. Pre-release, MIT.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="aits">
 <meta property="og:title" content="aits: run coding agents from the command line">
-<meta property="og:description" content="One Go binary, built for AI agents to call. Hand a prompt to Claude Code or Codex, queue agent work, and find earlier sessions to continue.">
+<meta property="og:description" content="One Go binary, built for AI agents to call. Hand a prompt to Claude Code, Codex or Antigravity CLI, queue agent work, and find earlier sessions to continue.">
 <meta property="og:image" content="https://agent-in-the-shell.github.io/aits/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#ecebe5" media="(prefers-color-scheme: light)">
@@ -50,14 +50,14 @@
     <div class="hero-l">
       <p class="kicker"><span class="tag">pre-release</span><span>one Go binary</span><span>MIT</span><span class="plat">Linux and macOS, amd64 and arm64</span></p>
       <h1 class="h1" id="h1" aria-label="Run coding agents from the command line."><span class="ln" aria-hidden="true">Run coding</span><span class="ln" aria-hidden="true">agents from</span><span class="ln" aria-hidden="true">the command</span><span class="ln" aria-hidden="true">line<span class="blk"></span></span></h1>
-      <p class="lede">aits drives <strong>Claude Code</strong> and <strong>Codex</strong> for you, queues their work and finds their past conversations. It is built for AI agents to call: one command per action, and with <code>--json</code>, one JSON object on stdout.</p>
+      <p class="lede">aits drives <strong>Claude Code</strong>, <strong>Codex</strong> and <strong>Antigravity CLI</strong> for you, queues their work and finds their past conversations. It is built for AI agents to call: one command per action, and with <code>--json</code>, one JSON object on stdout.</p>
       <div class="install" role="group" aria-label="Install command">
         <span class="lbl">Install</span>
         <pre tabindex="0"><span class="p">$ </span>go install github.com/<wbr>agent-in-the-shell/<wbr>aits/cmd/<wbr>aits@latest</pre>
         <button class="copy" type="button" data-copy="go install github.com/agent-in-the-shell/aits/cmd/aits@latest" aria-label="Copy install command">Copy</button>
       </div>
       <ul class="avail" aria-label="Command groups"><li><i></i>shell submit <em>available</em></li><li><i></i>task <em>available</em></li><li><i></i>session search <em>available</em></li><li><i></i>job <em>available</em></li></ul>
-      <p class="prereq">Needs Go and the <code>claude</code> or <code>codex</code> CLI you already log in to. Check with <code>aits version</code>. aits never talks to a model itself.</p>
+      <p class="prereq">Needs Go and the <code>claude</code>, <code>codex</code> or <code>agy</code> CLI you already log in to. Check with <code>aits version</code>. aits never talks to a model itself.</p>
     </div>
 
     <div class="sig" id="sig" role="group" aria-labelledby="sig-h">
@@ -103,10 +103,10 @@
       <h3 class="st"><span>01</span> Type.</h3>
       <div class="body">
         <p class="cmd big" id="cmd1"><span class="c-p">$ </span>aits shell submit <span class="c-f f-agent">--agent</span> codex <span class="c-f">--cwd</span> ~/src/proj <span class="c-f f-json">--json</span> <span class="c-s">"Review internal/task for bugs; list them, change nothing"</span><span class="caret" aria-hidden="true"></span></p>
-        <div class="tags"><span class="tg t1"><b>--agent</b> claude | codex</span><span class="tg t2"><b>--json</b> one JSON object per call</span></div>
+        <div class="tags"><span class="tg t1"><b>--agent</b> claude | codex | agy</span><span class="tg t2"><b>--json</b> one JSON object per call</span></div>
       </div>
       <div class="keyrow" aria-hidden="true"><span class="kcap" data-t="aits shell submit">aits shell submit</span><span class="kcap" data-t="--agent">--agent</span><span class="kcap" data-t="--cwd">--cwd</span><span class="kcap" data-t="--json">--json</span><span class="kcap kp" data-t="&quot;Review">"PROMPT"</span><span class="kcap kr" data-t="RET">return &#8629;</span></div>
-      <p class="cap">aits drives Claude Code and Codex for you. One command per action.</p>
+      <p class="cap">aits drives Claude Code, Codex and Antigravity CLI for you. One command per action.</p>
     </div>
 
     <!-- 02 spawn + 03 work -->
@@ -221,9 +221,9 @@
 
     <div class="syn json">
       <div class="grp">
-        <div><div class="gname">aits shell</div><span class="st">available</span><p>Run one prompt through Claude Code or Codex. Get the answer and a session id back.</p></div>
+        <div><div class="gname">aits shell</div><span class="st">available</span><p>Run one prompt through Claude Code, Codex or Antigravity CLI. Get the answer and a session id back.</p></div>
         <ul class="lines">
-          <li><span class="c">aits shell submit</span> <span class="g"><span class="o">--agent</span> <span class="a">claude|codex</span></span> <span class="g"><span class="o">[--cwd</span> <span class="a">DIR</span><span class="o">]</span></span> <span class="g"><span class="o">[--session</span> <span class="a">ID</span><span class="o">]</span></span> <span class="g"><span class="o">[--model</span> <span class="a">MODEL</span><span class="o">]</span></span> <span class="g"><span class="o">[--timeout</span> <span class="a">DURATION</span><span class="o">]</span></span> <span class="g"><span class="o">[--write]</span></span> <span class="g"><span class="o">[--worktree]</span></span> <span class="g"><span class="o">[--run-dir</span> <span class="a">BASE</span><span class="o">]</span></span> <span class="g"><span class="o">[--report]</span></span> <span class="g"><span class="o">[--allow-tool</span> <span class="a">TOOL</span><span class="o">]…</span></span> <span class="g"><span class="o">[--env</span> <span class="a">NAME</span><span class="o">]…</span></span> <span class="g"><span class="o">[--json]</span></span> <span class="g">(<span class="a">PROMPT</span> | -)</span>
+          <li><span class="c">aits shell submit</span> <span class="g"><span class="o">--agent</span> <span class="a">claude|codex|agy</span></span> <span class="g"><span class="o">[--cwd</span> <span class="a">DIR</span><span class="o">]</span></span> <span class="g"><span class="o">[--session</span> <span class="a">ID</span><span class="o">]</span></span> <span class="g"><span class="o">[--model</span> <span class="a">MODEL</span><span class="o">]</span></span> <span class="g"><span class="o">[--timeout</span> <span class="a">DURATION</span><span class="o">]</span></span> <span class="g"><span class="o">[--write]</span></span> <span class="g"><span class="o">[--worktree]</span></span> <span class="g"><span class="o">[--run-dir</span> <span class="a">BASE</span><span class="o">]</span></span> <span class="g"><span class="o">[--report]</span></span> <span class="g"><span class="o">[--allow-tool</span> <span class="a">TOOL</span><span class="o">]…</span></span> <span class="g"><span class="o">[--env</span> <span class="a">NAME</span><span class="o">]…</span></span> <span class="g"><span class="o">[--json]</span></span> <span class="g">(<span class="a">PROMPT</span> | -)</span>
             <span class="out">{"status":"ok",<wbr>"agent":"claude",<wbr>"session_id":"…",<wbr>"answer":"…",<wbr>"exit_code":0,<wbr>"duration_ms":12345}</span></li>
         </ul>
       </div>
@@ -290,6 +290,7 @@
 <pre><span class="c-p">$ </span>aits shell submit <span class="c-f">--agent</span> claude <span class="c-f">--json</span> - &lt; prompt.md   <span class="c-x"># a long prompt, at most 16 MiB</span></pre></div>
         <div class="pnotes"><h4>Notes</h4><ul>
           <li><b>codex</b><span><code>--agent codex</code> runs Codex CLI the same way. Codex only runs inside a git repository. Without <code>--write</code> it runs read-only; with <code>--write</code> it gets <code>-s workspace-write</code> and <code>.git</code> stays read-only, so you commit afterwards.</span></li>
+          <li><b>agy</b><span><code>--agent agy</code> runs Google's Antigravity CLI (1.5.20 or later), with the prompt on stdin. aits never picks an agy custom agent, which draws quota at 4 times the standard rate. Its conversations can be continued with <code>--session</code> but not searched.</span></li>
           <li><b>timeout</b><span><code>--timeout</code> (default 30m) stops the agent. A timed-out result still carries <code>session_id</code>, so continue with <code>--session</code> and a narrower prompt, or raise <code>--timeout</code>.</span></li>
           <li><b>read-only</b><span>Without <code>--write</code> the agent can read but not change anything. Claude Code refuses tools that need approval and lists them in <code>denied_tools</code>; a refusal does not change the status, so read <code>answer</code> and <code>denied_tools</code> together.</span></li>
         </ul></div>

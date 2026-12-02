@@ -70,6 +70,12 @@ Source (--source):
 Transcripts:
   claude  $CLAUDE_CONFIG_DIR/projects/*/*.jsonl (default ~/.claude)
   codex   $CODEX_HOME/sessions/*/*/*/rollout-*.jsonl (default ~/.codex)
+  agy     not searched: agy keeps each conversation in
+          ~/.gemini/antigravity-cli/conversations/ID.db, SQLite with a
+          schema it does not publish. --agent agy is invalid_input, and a
+          search of every agent leaves agy out. Continue an agy session
+          by the session_id aits reported, or find one with
+          "agy conversations list".
   Subdirectories that cannot be read are passed over without a count; if a
   vendor changes this layout, its sessions are not found. If neither the
   variable nor HOME is set for an agent searched, the search fails

@@ -188,7 +188,7 @@
   <article class="prin" id="p12"><div class="big">P12</div><div>
     <h2>Test the built binary, never the user&#39;s environment</h2>
     <dl class="rpg">
-      <dt class="r">Rule</dt><dd><p>Functional tests build <code>aits</code> and run it. Vendors are always fakes: fake <code>claude</code> and <code>codex</code> executables, fake upstream HTTP servers. Every test uses a temporary <code>AITS_HOME</code> and <code>HOME</code>, no external network and no accounts. Tests against real vendors are opt-in behind a build tag and are not part of default CI; they use the real <code>HOME</code>, where vendor credentials live, and keep <code>AITS_HOME</code> temporary. Internal logic and edge-case tables may still use unit tests.</p></dd>
+      <dt class="r">Rule</dt><dd><p>Functional tests build <code>aits</code> and run it. Vendors are always fakes: fake <code>claude</code>, <code>codex</code> and <code>agy</code> executables, fake upstream HTTP servers. Every test uses a temporary <code>AITS_HOME</code> and <code>HOME</code>, no external network and no accounts. Tests against real vendors are opt-in behind a build tag and are not part of default CI; they use the real <code>HOME</code>, where vendor credentials live, and keep <code>AITS_HOME</code> temporary. Internal logic and edge-case tables may still use unit tests.</p></dd>
       <dt class="p">Prevents</dt><dd><p>Tests that pass only on a developer&#39;s machine; tests that read or damage the user&#39;s real agent state.</p></dd>
       <dt class="g">Guard</dt><dd><p>CI runs the test suite with <code>HOME</code> pointing at a read-only directory, so any test writing to the real environment fails.</p></dd>
     </dl>

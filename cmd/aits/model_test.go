@@ -10,10 +10,12 @@ import (
 // sonnet, for a new conversation and to continue session sess-fake-1 (#119).
 var (
 	modelArgv = map[string][]string{
+		"agy":    {"--input-format", "stream-json", "--output-format", "stream-json", "--settings", agyReadOnly, "--model", "sonnet"},
 		"claude": {"-p", "--output-format", "stream-json", "--verbose", "--model", "sonnet"},
 		"codex":  {"exec", "--json", "-s", "read-only", "-m", "sonnet", "-"},
 	}
 	modelResumeArgv = map[string][]string{
+		"agy":    {"--input-format", "stream-json", "--output-format", "stream-json", "--settings", agyReadOnly, "--model", "sonnet", "--conversation", "sess-fake-1"},
 		"claude": {"-p", "--output-format", "stream-json", "--verbose", "--model", "sonnet", "--resume", "sess-fake-1"},
 		"codex":  {"exec", "--json", "-s", "read-only", "-m", "sonnet", "resume", "sess-fake-1", "-"},
 	}

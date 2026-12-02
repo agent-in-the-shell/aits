@@ -137,7 +137,7 @@
     <table class="tbl">
       <thead><tr><th scope="col">Flag</th><th scope="col">Meaning</th><th scope="col" class="c-dflt">Default</th></tr></thead>
       <tbody>
-        <tr><td><code>--agent</code> <span class="a">AGENT</span></td><td>AGENT CLI to run (required). One of: claude, codex.</td><td class="c-dflt"></td></tr>
+        <tr><td><code>--agent</code> <span class="a">AGENT</span></td><td>AGENT CLI to run (required). One of: agy, claude, codex.</td><td class="c-dflt"></td></tr>
         <tr><td><code>--allow-tool</code> <span class="a">TOOL</span></td><td>Let the agent run TOOL without asking (claude only), e.g. &#34;Bash(git diff:*)&#34;. Repeatable.</td><td class="c-dflt"></td></tr>
         <tr><td><code>--cwd</code> <span class="a">DIR</span></td><td>Run the agent in DIR (default: the current directory).</td><td class="c-dflt"></td></tr>
         <tr><td><code>--env</code> <span class="a">NAME</span></td><td>Pass the variable NAME from this environment to the agent. Repeatable.</td><td class="c-dflt"></td></tr>
@@ -170,14 +170,16 @@ exit_code    Always. The agent&#39;s exit code; -1 if a signal ended it.
 duration_ms  Always.
 stderr_tail  Only for agent_failed: the last 4 KiB of the agent&#39;s stderr.
 message      Every status but ok: one line explaining it.
-denied_tools Claude Code only, on every status: the tool of each call
-             refused for want of your approval, in order.
-             claude -p never stops to ask, and a refusal leaves the
-             status as it is: the agent may have finished another way.
+denied_tools Claude Code and agy, on every status: the tool of each
+             call refused for want of your approval, in order. Neither
+             stops to ask, and a refusal leaves the status as it is: the
+             agent may have finished another way.
 denied_calls With denied_tools: one {tool, input} per call, in the same
              order. input is the call&#39;s command, file_path,
              notebook_path, path, url or pattern (the first it has), at
-             most 500 bytes; none for a call without one. Claude Code
+             most 500 bytes; none for a call without one, and none for
+             agy, which names each kind of action refused (command,
+             write_file) once, without its target. Claude Code
              refuses a loop or a command substitution (for, $(...))
              even when each command in it is allowed; a pipe of
              allowed commands runs. Put such a step in a script.
@@ -196,7 +198,9 @@ usage        What the run spent, when the agent reported it, on any
              included), cached_input_tokens, output_tokens and, Claude
              Code only, cost_usd as Claude Code prices it. Claude
              Code&#39;s figures cover the whole run, subagents included;
-             Codex&#39;s add up its turns. aits enforces no budget.</pre>
+             Codex&#39;s add up its turns; agy&#39;s cover the run, a resumed
+             conversation&#39;s earlier turns not included. aits enforces
+             no budget.</pre>
     <h3>Statuses</h3>
 <pre class="out-block">ok                The agent answered.
 agent_failed      The agent exited non-zero or reported an error.
@@ -213,9 +217,9 @@ with nothing after it:
 AITS-REPORT {&#34;state&#34;:&#34;done&#34;,&#34;summary&#34;:&#34;one sentence on what you did&#34;}
 Use &#34;state&#34;:&#34;blocked&#34; with a &#34;question&#34; field when you need a decision or
 information to go on, and &#34;state&#34;:&#34;failed&#34; when you could not do the task.</pre>
-    <p><b>Background work.</b> Claude Code runs agents and workflows in the background and gives the agent another turn when each one reports back; the answer is the last turn&#39;s. aits sets CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 for claude, so Claude Code waits for that work until <code>--timeout</code>; pass the variable with <code>--env</code> to set your own limit. Background work Claude Code stopped, at that limit or for any other reason, before it reported back makes the run incomplete. A command the agent ran in the background (run_in_background) is not waited for: it is stopped when the agent exits, and the status stays as it is. Codex waits for no background work.</p>
+    <p><b>Background work.</b> Claude Code runs agents and workflows in the background and gives the agent another turn when each one reports back; the answer is the last turn&#39;s. aits sets CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 for claude, so Claude Code waits for that work until <code>--timeout</code>; pass the variable with <code>--env</code> to set your own limit. Background work Claude Code stopped, at that limit or for any other reason, before it reported back makes the run incomplete. A command the agent ran in the background (run_in_background) is not waited for: it is stopped when the agent exits, and the status stays as it is. Codex waits for no background work; agy waits for its own, bounded only by <code>--timeout</code>.</p>
     <p><b>Stopping.</b> on a timeout or a signal, aits sends TERM to the agent&#39;s process group and KILL 5s later, or at once on a second signal. It still waits for the group to exit and prints the result.</p>
-    <p><b>Model (--model).</b> passed to claude as <code>--model</code> MODEL and to codex as -m MODEL, for a new conversation and a resumed one. aits keeps no list of models: a name the vendor rejects is agent_failed. A name that starts with &#34;-&#34; or has spaces or control characters is invalid_input.</p>
+    <p><b>Model (--model).</b> passed to claude and agy as <code>--model</code> MODEL and to codex as -m MODEL, for a new conversation and a resumed one (agy models lists agy&#39;s). aits keeps no list of models: a name the vendor rejects is agent_failed. A name that starts with &#34;-&#34; or has spaces or control characters is invalid_input.</p>
     <p><b>Write (--write).</b> the agent edits files and runs commands without asking, inside its vendor&#39;s sandbox; aits opens no network, and your own vendor settings still apply. shell submit (once the agent starts) and task create (once the task is stored) print on stderr, with <code>--json</code> too:</p>
 <pre class="out-block">aits: warning: --write lets the agent edit files and run commands in its working directory without asking</pre>
 <pre class="out-block">claude  --permission-mode acceptEdits and a sandbox in --settings: file
@@ -223,10 +227,23 @@ information to go on, and &#34;state&#34;:&#34;failed&#34; when you could not do
         in Claude Code&#39;s temp directory.
 codex   -s workspace-write: commands write in the working directory, /tmp
         and $TMPDIR; .git stays read-only. Without --write codex gets
-        -s read-only, a resumed session too.</pre>
+        -s read-only, a resumed session too.
+agy     --settings with agentMode accept-edits, toolPermission
+        proceed-in-sandbox and the terminal sandbox on: workspace edits
+        are approved, and commands run without asking inside the
+        sandbox, which keeps their writes to the working directory and
+        has no network; a command that needs to leave it is refused.
+        Without --write agy gets --settings with the default agent mode
+        and toolPermission request-review: edits and commands are
+        refused and listed in denied_tools. These settings are for the
+        run only and override yours, but your permissions.allow rules
+        still apply.</pre>
     <p>A write anywhere else fails, such as a build cache under $HOME. A command the sandbox stops is not in denied_tools: it looks like any failed command. Claude Code leaves .claude/.cc-writes in the working directory.</p>
-    <p>Allowed tools (<code>--allow-tool</code> TOOL): the agent runs TOOL without asking, for this invocation only; every other call that needs approval is still refused and listed in denied_tools. TOOL is Claude Code&#39;s own syntax, such as Read, &#34;Bash(git diff:*)&#34; or mcp__server__tool, passed as <code>--allowed</code>Tools TOOL; aits does not check that it exists. Without <code>--write</code> an allowed command runs outside any sandbox, with the network; with <code>--write</code> it runs in the sandbox. codex has no list of allowed tools: <code>--allow-tool</code> with codex is invalid_input. A TOOL that is empty, starts with &#34;-&#34;, or has a comma or control characters is invalid_input. Like <code>--write</code> it warns on stderr, once per tool:</p>
+    <p>Allowed tools (<code>--allow-tool</code> TOOL): the agent runs TOOL without asking, for this invocation only; every other call that needs approval is still refused and listed in denied_tools. TOOL is Claude Code&#39;s own syntax, such as Read, &#34;Bash(git diff:*)&#34; or mcp__server__tool, passed as <code>--allowed</code>Tools TOOL; aits does not check that it exists. Without <code>--write</code> an allowed command runs outside any sandbox, with the network; with <code>--write</code> it runs in the sandbox. codex and agy take no list of allowed tools: <code>--allow-tool</code> with them is invalid_input (agy reads its allow rules only from its settings file). A TOOL that is empty, starts with &#34;-&#34;, or has a comma or control characters is invalid_input. Like <code>--write</code> it warns on stderr, once per tool:</p>
 <pre class="out-block">aits: warning: --allow-tool lets the agent run TOOL without asking</pre>
+    <p><b>Antigravity CLI (--agent agy).</b> needs agy 1.5.20 or later (earlier ones start a new conversation when <code>--session</code> names an unknown one). aits runs</p>
+<pre class="out-block">agy --input-format stream-json --output-format stream-json --settings JSON</pre>
+    <p>with the prompt on stdin as one {&#34;event&#34;:&#34;user&#34;,...} line, never in argv, and sets AGY_CLI_DISABLE_AUTO_UPDATE=true so a run does not update agy. aits never passes <code>--agent</code>: since agy 1.5.17 a conversation run by a custom agent (<code>--agent</code>, plugin agents and their subagents) draws quota at 4 times the standard rate (google-antigravity/antigravity-cli#1890); put instructions in AGENTS.md or GEMINI.md instead. A result status other than SUCCESS, or a finished_reason, is agent_failed. When every action agy tried was refused it may end with an empty answer: bad_agent_output, with denied_tools saying why. Its transcripts cannot be searched (aits session search <code>--help</code>). Parallel agy runs have been seen to fail with an empty conversation id (bad_agent_output). agy runs a workspace&#39;s .agents/hooks.json without asking (antigravity-cli#1400), so run it only in repositories you trust.</p>
     <h3>Errors (nothing was started)</h3>
 <pre class="out-block">unknown_flag        exit 2  No such flag for this command.
 invalid_input       exit 2  A flag value, the prompt or an argument is invalid.
@@ -264,7 +281,7 @@ internal            exit 1  An unexpected failure inside aits.</pre>
     <table class="tbl">
       <thead><tr><th scope="col">Flag</th><th scope="col">Meaning</th><th scope="col" class="c-dflt">Default</th></tr></thead>
       <tbody>
-        <tr><td><code>--agent</code> <span class="a">AGENT</span></td><td>Search only AGENT&#39;s transcripts. One of: claude, codex.</td><td class="c-dflt"></td></tr>
+        <tr><td><code>--agent</code> <span class="a">AGENT</span></td><td>Search only AGENT&#39;s transcripts. One of: agy, claude, codex.</td><td class="c-dflt"></td></tr>
         <tr><td><code>--cwd</code> <span class="a">DIR</span></td><td>Only sessions whose working directory is DIR or below it, with or without symlinks resolved.</td><td class="c-dflt"></td></tr>
         <tr><td><code>--json</code></td><td>Print the result, or the error, as JSON on stdout.</td><td class="c-dflt"></td></tr>
         <tr><td><code>--limit</code> <span class="a">N</span></td><td>Return at most N results.</td><td class="c-dflt">20</td></tr>
@@ -314,6 +331,12 @@ Code 2.1.299 and Codex CLI 0.159.2; not a documented vendor contract.</pre>
     <h3>Transcripts</h3>
 <pre class="out-block">claude  $CLAUDE_CONFIG_DIR/projects/*/*.jsonl (default ~/.claude)
 codex   $CODEX_HOME/sessions/*/*/*/rollout-*.jsonl (default ~/.codex)
+agy     not searched: agy keeps each conversation in
+        ~/.gemini/antigravity-cli/conversations/ID.db, SQLite with a
+        schema it does not publish. --agent agy is invalid_input, and a
+        search of every agent leaves agy out. Continue an agy session
+        by the session_id aits reported, or find one with
+        &#34;agy conversations list&#34;.
 Subdirectories that cannot be read are passed over without a count; if a
 vendor changes this layout, its sessions are not found. If neither the
 variable nor HOME is set for an agent searched, the search fails
@@ -349,7 +372,7 @@ variable nor HOME is set for an agent searched, the search fails
     <p>work exits 0 with {&#34;status&#34;:&#34;empty&#34;} when nothing is claimable, so a run with nothing to do is harmless. Runs that overlap claim different tasks, never the same one, so a slow task can leave several workers running at once; cap them with work <code>--max-running</code> N, which counts running tasks across every worker, or start work from a scheduler that does not overlap a job (launchd does not).</p>
     <p>On macOS use a launchd agent in ~/Library/LaunchAgents: ProgramArguments for the command, StartInterval 300 for work or StartCalendarInterval for create, and EnvironmentVariables for what the job needs.</p>
     <p>A scheduled job does not get your shell&#39;s environment:</p>
-<pre class="out-block">PATH   must reach aits and the agent CLI (claude, codex): cron&#39;s default
+<pre class="out-block">PATH   must reach aits and the agent CLI (claude, codex, agy): cron&#39;s default
        PATH has neither if they live in ~/.local/bin or Homebrew. Without
        the agent, the task fails with run status not_started.
 HOME   must be yours: the agent&#39;s login lives there, and the queue too
@@ -359,6 +382,7 @@ HOME   must be yours: the agent&#39;s login lives there, and the queue too
     <p>Claude on macOS keeps its login in the login keychain, which a job started by cron, launchd or SSH cannot read: claude fails with &#34;Not logged in&#34; there even though it works in a terminal. Create a token once with &#34;claude setup-token&#34; (valid a year), keep it in a mode-600 file, and have the work job&#39;s script export it before aits task work:</p>
 <pre class="out-block">export CLAUDE_CODE_OAUTH_TOKEN=&#34;$(cat ~/.config/claude-token)&#34;</pre>
     <p>aits passes CLAUDE_CODE_OAUTH_TOKEN, like ANTHROPIC_API_KEY, to claude when it is set; never put the token itself in a crontab line or an argument. Do not rely on ~/.claude/.credentials.json, which Claude Code writes when the keychain refuses a write: two copies of one login can sign each other out. A token run has no claude.ai connectors. To keep the keychain login and its connectors, run the jobs from a LaunchAgent instead: declare them in a file and install it with &#34;aits job apply FILE <code>--sched</code>&#34;.</p>
+    <p>agy keeps its Google login in the same keychain on macOS, and fails with &#34;authentication required&#34; from cron or SSH. Run its jobs from a LaunchAgent (&#34;aits job apply FILE <code>--sched</code>&#34;), or use a Gemini API key: set &#34;modelProvider&#34;: &#34;gemini&#34; in ~/.gemini/antigravity-cli/settings.json and have the work job&#39;s script export GEMINI_API_KEY from a mode-600 file, as above. aits passes GEMINI_API_KEY and AGY_ADC_AUTH (Application Default Credentials) to agy when they are set. An API key run bills the key, not your Antigravity plan&#39;s quota.</p>
     <p>A long unattended task may start background agents or workflows (claude): it waits for them until its <code>--timeout</code>, and ends incomplete, not done, if one was stopped before it reported back (see &#34;shell submit <code>--help</code>&#34;).</p>
   </section>
 
@@ -371,7 +395,7 @@ HOME   must be yours: the agent&#39;s login lives there, and the queue too
       <thead><tr><th scope="col">Flag</th><th scope="col">Meaning</th><th scope="col" class="c-dflt">Default</th></tr></thead>
       <tbody>
         <tr><td><code>--after</code> <span class="a">ID</span></td><td>Continue the conversation of task ID once it is done, with its agent and cwd.</td><td class="c-dflt"></td></tr>
-        <tr><td><code>--agent</code> <span class="a">AGENT</span></td><td>AGENT CLI to run (required unless <code>--after</code>). One of: claude, codex.</td><td class="c-dflt"></td></tr>
+        <tr><td><code>--agent</code> <span class="a">AGENT</span></td><td>AGENT CLI to run (required unless <code>--after</code>). One of: agy, claude, codex.</td><td class="c-dflt"></td></tr>
         <tr><td><code>--allow-tool</code> <span class="a">TOOL</span></td><td>Let the agent run TOOL without asking (claude only), e.g. &#34;Bash(git diff:*)&#34;. Repeatable.</td><td class="c-dflt"></td></tr>
         <tr><td><code>--cwd</code> <span class="a">DIR</span></td><td>Run the agent in DIR (default: the current directory, or with <code>--after</code> the parent&#39;s).</td><td class="c-dflt"></td></tr>
         <tr><td><code>--env</code> <span class="a">NAME</span></td><td>Pass the variable NAME from the worker&#39;s environment to the agent. Repeatable.</td><td class="c-dflt"></td></tr>
@@ -396,7 +420,7 @@ HOME   must be yours: the agent&#39;s login lives there, and the queue too
     <p><b>Labels (--label LABEL).</b> letters, digits, &#39;.&#39;, &#39;_&#39; and &#39;-&#39;, starting with a letter or digit, at most 100 bytes. A label groups tasks, such as the runs of one scheduled runbook: list <code>--label</code> shows only them, and work <code>--label</code> claims only them.</p>
     <p>Continuing a session (<code>--session</code> ID): work runs the task as shell submit <code>--session</code> ID does, in the same conversation, so a failed round or a session found with session search can be continued through the queue. <code>--agent</code> is required; <code>--cwd</code> defaults to the current directory, and should be the session&#39;s (the vendor reports a session it cannot find). It has no parent: it is claimable at once, and takes no <code>--model</code>, <code>--write</code> or <code>--allow-tool</code> from anything. <code>--after</code> cannot be combined with it. While another task that is queued or running continues ID (by <code>--session</code>, or as a follow-up of a task done in ID), or one that failed is still having its agent stopped, create refuses it: two agents continuing one conversation at once leave it undefined. aits cannot see an agent it did not start: continue a worker_died round only once no agent of it runs, since its agent may still be running while its worker is gone.</p>
     <p>With <code>--write</code>, work runs the task as shell submit <code>--write</code> does, without the warning. A follow-up takes its own <code>--write</code>, never its parent&#39;s: without it, the agent resumes without write access. <code>--allow-tool</code> is the same: work grants the tools without warning again, and a follow-up only its own.</p>
-    <p><b>Model (--model).</b> passed to claude as <code>--model</code> MODEL and to codex as -m MODEL, for a new conversation and a resumed one. aits keeps no list of models: a name the vendor rejects is agent_failed. A name that starts with &#34;-&#34; or has spaces or control characters is invalid_input.</p>
+    <p><b>Model (--model).</b> passed to claude and agy as <code>--model</code> MODEL and to codex as -m MODEL, for a new conversation and a resumed one (agy models lists agy&#39;s). aits keeps no list of models: a name the vendor rejects is agent_failed. A name that starts with &#34;-&#34; or has spaces or control characters is invalid_input.</p>
     <p><b>Write (--write).</b> the agent edits files and runs commands without asking, inside its vendor&#39;s sandbox; aits opens no network, and your own vendor settings still apply. shell submit (once the agent starts) and task create (once the task is stored) print on stderr, with <code>--json</code> too:</p>
 <pre class="out-block">aits: warning: --write lets the agent edit files and run commands in its working directory without asking</pre>
 <pre class="out-block">claude  --permission-mode acceptEdits and a sandbox in --settings: file
@@ -404,9 +428,19 @@ HOME   must be yours: the agent&#39;s login lives there, and the queue too
         in Claude Code&#39;s temp directory.
 codex   -s workspace-write: commands write in the working directory, /tmp
         and $TMPDIR; .git stays read-only. Without --write codex gets
-        -s read-only, a resumed session too.</pre>
+        -s read-only, a resumed session too.
+agy     --settings with agentMode accept-edits, toolPermission
+        proceed-in-sandbox and the terminal sandbox on: workspace edits
+        are approved, and commands run without asking inside the
+        sandbox, which keeps their writes to the working directory and
+        has no network; a command that needs to leave it is refused.
+        Without --write agy gets --settings with the default agent mode
+        and toolPermission request-review: edits and commands are
+        refused and listed in denied_tools. These settings are for the
+        run only and override yours, but your permissions.allow rules
+        still apply.</pre>
     <p>A write anywhere else fails, such as a build cache under $HOME. A command the sandbox stops is not in denied_tools: it looks like any failed command. Claude Code leaves .claude/.cc-writes in the working directory.</p>
-    <p>Allowed tools (<code>--allow-tool</code> TOOL): the agent runs TOOL without asking, for this invocation only; every other call that needs approval is still refused and listed in denied_tools. TOOL is Claude Code&#39;s own syntax, such as Read, &#34;Bash(git diff:*)&#34; or mcp__server__tool, passed as <code>--allowed</code>Tools TOOL; aits does not check that it exists. Without <code>--write</code> an allowed command runs outside any sandbox, with the network; with <code>--write</code> it runs in the sandbox. codex has no list of allowed tools: <code>--allow-tool</code> with codex is invalid_input. A TOOL that is empty, starts with &#34;-&#34;, or has a comma or control characters is invalid_input. Like <code>--write</code> it warns on stderr, once per tool:</p>
+    <p>Allowed tools (<code>--allow-tool</code> TOOL): the agent runs TOOL without asking, for this invocation only; every other call that needs approval is still refused and listed in denied_tools. TOOL is Claude Code&#39;s own syntax, such as Read, &#34;Bash(git diff:*)&#34; or mcp__server__tool, passed as <code>--allowed</code>Tools TOOL; aits does not check that it exists. Without <code>--write</code> an allowed command runs outside any sandbox, with the network; with <code>--write</code> it runs in the sandbox. codex and agy take no list of allowed tools: <code>--allow-tool</code> with them is invalid_input (agy reads its allow rules only from its settings file). A TOOL that is empty, starts with &#34;-&#34;, or has a comma or control characters is invalid_input. Like <code>--write</code> it warns on stderr, once per tool:</p>
 <pre class="out-block">aits: warning: --allow-tool lets the agent run TOOL without asking</pre>
     <h3>Exit codes</h3>
 <pre class="out-block">0  Queued.

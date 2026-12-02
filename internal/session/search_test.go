@@ -191,8 +191,22 @@ func TestQueryValidate(t *testing.T) {
 }
 
 func TestAgents(t *testing.T) {
-	if got := Agents(); !slices.Equal(got, []string{"claude", "codex"}) {
+	if got := Agents(); !slices.Equal(got, []string{"agy", "claude", "codex"}) {
 		t.Errorf("Agents() = %q", got)
+	}
+}
+
+// agy is a known agent whose transcripts cannot be read: asking for it is an
+// error that says why, and a search of every agent leaves it out (#176).
+func TestUnsearchableAgent(t *testing.T) {
+	q := Query{Terms: []string{"x"}, Agent: "agy", Limit: 1, Environ: []string{"HOME=/h"}}
+	var inv *InvalidQueryError
+	if err := q.validate(); !errors.As(err, &inv) || !strings.Contains(inv.Reason, "agy conversations list") {
+		t.Errorf("validate = %v", err)
+	}
+	q.Agent = ""
+	if got := q.agents(); !slices.Equal(got, []string{"claude", "codex"}) {
+		t.Errorf("agents() = %q", got)
 	}
 }
 

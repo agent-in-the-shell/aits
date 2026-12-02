@@ -16,10 +16,12 @@ const claudeSandbox = `{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":tru
 // a new conversation and to continue session sess-fake-1 (#104).
 var (
 	writeArgv = map[string][]string{
+		"agy":    {"--input-format", "stream-json", "--output-format", "stream-json", "--settings", agyWrite},
 		"claude": {"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--settings", claudeSandbox},
 		"codex":  {"exec", "--json", "-s", "workspace-write", "-"},
 	}
 	writeResumeArgv = map[string][]string{
+		"agy":    {"--input-format", "stream-json", "--output-format", "stream-json", "--settings", agyWrite, "--conversation", "sess-fake-1"},
 		"claude": {"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--settings", claudeSandbox, "--resume", "sess-fake-1"},
 		"codex":  {"exec", "--json", "-s", "workspace-write", "resume", "sess-fake-1", "-"},
 	}

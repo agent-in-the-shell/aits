@@ -41,7 +41,11 @@ func run(ctx context.Context, ag agent, path string, env []string, req Request) 
 	cmd := exec.Command(path, ag.argv(req)...)
 	cmd.Dir = req.Dir
 	cmd.Env = env
-	cmd.Stdin = strings.NewReader(req.Prompt)
+	stdin := req.Prompt
+	if ag.input != nil {
+		stdin = ag.input(stdin)
+	}
+	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Stdout, cmd.Stderr = outW, errW
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// Wait also waits for the copy of the prompt to stdin. If the agent never

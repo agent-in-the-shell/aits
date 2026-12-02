@@ -24,7 +24,10 @@ type agent struct {
 	defaults []string
 	// hint, if set, returns a line on the likely cause of an error the agent
 	// reported, or "" (#141).
-	hint  func(failure string) string
+	hint func(failure string) string
+	// input, if set, turns the prompt into what the agent reads on stdin;
+	// otherwise the prompt is written as it is.
+	input func(prompt string) string
 	parse parser // turns one line of the agent's output into events
 }
 
@@ -94,6 +97,24 @@ func codexArgv(r Request) []string {
 }
 
 var agents = map[string]agent{
+	"agy": {
+		name:       "agy",
+		executable: "agy",
+		argv:       agyArgv,
+		// The credential variables agy reads besides its keyring login: a
+		// Gemini API key (with "modelProvider": "gemini" in its settings), its
+		// endpoint, and Application Default Credentials.
+		env: []string{
+			"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH",
+			"GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_LOCATION",
+		},
+		// agy updates itself at startup unless told not to; a run must not
+		// replace the binary it runs on (P10).
+		defaults: []string{"AGY_CLI_DISABLE_AUTO_UPDATE=true"},
+		hint:     agyHint,
+		input:    agyInput,
+		parse:    parseAgy,
+	},
 	"claude": {
 		name:       "claude",
 		executable: "claude",
