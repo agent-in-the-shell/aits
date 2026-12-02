@@ -60,14 +60,15 @@ Result fields:
   duration_ms  Always.
   stderr_tail  Only for agent_failed: the last 4 KiB of the agent's stderr.
   message      Every status but ok: one line explaining it.
-  denied_tools Claude Code only, on every status: the tool of each call
-               refused for want of your approval, in order.
-               claude -p never stops to ask, and a refusal leaves the
-               status as it is: the agent may have finished another way.
+  denied_tools Claude Code and agy, on every status: the tool of each
+               call refused for want of your approval, in order. Neither
+               stops to ask, and a refusal leaves the status as it is: the
+               agent may have finished another way.
   denied_calls With denied_tools: one {tool, input} per call, in the same
                order. input is the call's command, file_path,
-               notebook_path, path, url or pattern (the first it has), at
-               most 500 bytes; none for a call without one. Claude Code
+               notebook_path, path, url or pattern (the first it has); for
+               agy, the target of its action(target); at most 500 bytes;
+               none for a call without one. Claude Code
                refuses a loop or a command substitution (for, $(...))
                even when each command in it is allowed; a pipe of
                allowed commands runs. Put such a step in a script.
@@ -86,7 +87,9 @@ Result fields:
                included), cached_input_tokens, output_tokens and, Claude
                Code only, cost_usd as Claude Code prices it. Claude
                Code's figures cover the whole run, subagents included;
-               Codex's add up its turns. aits enforces no budget.
+               Codex's add up its turns; agy's cover the conversation so
+               far, earlier turns of a resumed one included. aits
+               enforces no budget.
 
 Statuses:
   ok                The agent answered.
@@ -116,12 +119,13 @@ variable with --env to set your own limit. Background work Claude Code
 stopped, at that limit or for any other reason, before it reported back
 makes the run incomplete. A command the agent ran in the background
 (run_in_background) is not waited for: it is stopped when the agent exits,
-and the status stays as it is. Codex waits for no background work.
+and the status stays as it is. Codex waits for no background work; agy
+waits for its own, bounded only by --timeout.
 
 Stopping: on a timeout or a signal, aits sends TERM to the agent's process
 group and KILL 5s later, or at once on a second signal. It still waits for
 the group to exit and prints the result.
-` + modelDetails + writeDetails + allowToolDetails + `
+` + modelDetails + writeDetails + allowToolDetails + agyDetails + `
 Errors (nothing was started):
   unknown_flag        exit 2  No such flag for this command.
   invalid_input       exit 2  A flag value, the prompt or an argument is invalid.
@@ -250,8 +254,9 @@ const modelUsage = "Run the agent with `MODEL`, as its vendor names it (default:
 
 // modelDetails documents --model, for shell submit and task create (#119).
 const modelDetails = `
-Model (--model): passed to claude as --model MODEL and to codex as
--m MODEL, for a new conversation and a resumed one. aits keeps no list of
+Model (--model): passed to claude and agy as --model MODEL and to codex
+as -m MODEL, for a new conversation and a resumed one (agy models lists
+agy's). aits keeps no list of
 models: a name the vendor rejects is agent_failed. A name that starts with
 "-" or has spaces or control characters is invalid_input.
 `
@@ -270,9 +275,35 @@ settings still apply. shell submit (once the agent starts) and task create
   codex   -s workspace-write: commands write in the working directory, /tmp
           and $TMPDIR; .git stays read-only. Without --write codex gets
           -s read-only, a resumed session too.
+  agy     --mode accept-edits --sandbox: workspace edits are approved;
+          commands run in agy's terminal sandbox and still follow your
+          agy settings (toolPermission, permissions.allow), so with the
+          default request-review a command is refused and listed in
+          denied_tools. Without --write agy gets --mode default: edits
+          and, under request-review, commands are refused. agy's settings
+          can widen either: aits cannot make an agy run read-only.
 A write anywhere else fails, such as a build cache under $HOME. A command the
 sandbox stops is not in denied_tools: it looks like any failed command.
 Claude Code leaves .claude/.cc-writes in the working directory.
+`
+
+// agyDetails documents how aits runs Antigravity CLI, for shell submit and
+// task create (#176).
+const agyDetails = `
+Antigravity CLI (--agent agy): needs agy 1.5.20 or later (earlier ones
+start a new conversation when --session names an unknown one). aits runs
+  agy --input-format stream-json --output-format stream-json --mode MODE
+with the prompt on stdin as one {"event":"user",...} line, never in argv,
+and sets AGY_CLI_DISABLE_AUTO_UPDATE=true so a run does not update agy.
+aits never passes --agent: since agy 1.5.17 a conversation run by a custom
+agent (--agent, plugin agents and their subagents) draws quota at 4 times
+the standard rate (google-antigravity/antigravity-cli#1890); put
+instructions in AGENTS.md or GEMINI.md instead. A result status other than
+SUCCESS, or a finished_reason, is agent_failed. Its transcripts cannot be
+searched (aits session search --help). Parallel agy runs have been seen to
+fail with an empty conversation id (bad_agent_output). agy runs a
+workspace's .agents/hooks.json without asking (antigravity-cli#1400), so
+run it only in repositories you trust.
 `
 
 // writeUsage is the help of --write, for shell submit and task create.
@@ -317,7 +348,8 @@ and listed in denied_tools. TOOL is Claude Code's own syntax, such as Read,
 "Bash(git diff:*)" or mcp__server__tool, passed as --allowedTools TOOL;
 aits does not check that it exists. Without --write an allowed command runs
 outside any sandbox, with the network; with --write it runs in the sandbox.
-codex has no list of allowed tools: --allow-tool with codex is invalid_input.
+codex and agy take no list of allowed tools: --allow-tool with them is
+invalid_input (agy reads its allow rules only from its settings file).
 A TOOL that is empty, starts with "-", or has a comma or control characters
 is invalid_input. Like --write it warns on stderr, once per tool:
   ` + allowToolWarning + `

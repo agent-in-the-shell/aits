@@ -915,7 +915,7 @@ func TestTaskFollowUpResumesParentSession(t *testing.T) {
 			t.Errorf("list = %+v, want %s after %s", l.Tasks, f, p)
 		}
 		rec := readRecord(t, q.path)
-		want := map[string][]string{"claude": {"--resume", "sess-parent-7"}, "codex": {"resume", "sess-parent-7"}}[agent]
+		want := map[string][]string{"agy": {"--conversation", "sess-parent-7"}, "claude": {"--resume", "sess-parent-7"}, "codex": {"resume", "sess-parent-7"}}[agent]
 		if i := slices.Index(rec.Args, want[0]); i < 0 || i+1 >= len(rec.Args) || rec.Args[i+1] != want[1] {
 			t.Errorf("agent argv = %q, want %q", rec.Args, want)
 		}
@@ -1118,7 +1118,7 @@ func TestTaskSessionResumes(t *testing.T) {
 			t.Errorf("work = %+v", w)
 		}
 		rec := readRecord(t, q.path)
-		want := map[string][]string{"claude": {"--resume", "sess-old-3"}, "codex": {"resume", "sess-old-3"}}[agent]
+		want := map[string][]string{"agy": {"--conversation", "sess-old-3"}, "claude": {"--resume", "sess-old-3"}, "codex": {"resume", "sess-old-3"}}[agent]
 		if i := slices.Index(rec.Args, want[0]); i < 0 || i+1 >= len(rec.Args) || rec.Args[i+1] != want[1] {
 			t.Errorf("agent argv = %q, want %q", rec.Args, want)
 		}
@@ -1148,7 +1148,7 @@ func TestTaskCreateSessionInvalid(t *testing.T) {
 	}{
 		{"with --after", []string{"--agent", "claude", "--session", "s1", "--after", p}, "a task continues either a session or a task, not both: a follow-up continues its parent's session"},
 		{"empty session", []string{"--agent", "claude", "--session", ""}, `invalid value "" for flag -session: needs a session id`},
-		{"no agent", []string{"--session", "s1"}, "agent is required (one of: claude, codex)"},
+		{"no agent", []string{"--session", "s1"}, "agent is required (one of: agy, claude, codex)"},
 		{"bad session id", []string{"--agent", "claude", "--session", "-x"}, `session id "-x" must be letters, digits, '-', '_' or '.', and not start with '-'`},
 		{"queued writer", []string{"--agent", "claude", "--session", "s-queued"}, "session s-queued is already continued by task " + queued + "; follow up on " + queued + " instead"},
 		{"running writer", []string{"--agent", "claude", "--session", "s-running"}, "session s-running is already continued by task " + running + "; follow up on " + running + " instead"},

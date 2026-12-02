@@ -75,6 +75,7 @@ func eachAgent(t *testing.T, f func(t *testing.T, agent string)) {
 // agentArgv is the argv each agent must be started with; the prompt is never
 // in it (P8).
 var agentArgv = map[string][]string{
+	"agy":    {"--input-format", "stream-json", "--output-format", "stream-json", "--mode", "default"},
 	"claude": {"-p", "--output-format", "stream-json", "--verbose"},
 	"codex":  {"exec", "--json", "-s", "read-only", "-"},
 }
@@ -518,6 +519,7 @@ func assertNoCanary(t *testing.T, out output) {
 
 func TestSubmitEnvironment(t *testing.T) {
 	own := map[string][]string{
+		"agy":    {"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_LOCATION"},
 		"claude": {"ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"},
 		"codex":  {"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "CODEX_HOME"},
 	}
@@ -608,6 +610,7 @@ func TestSubmitBadOutput(t *testing.T) {
 // resumeArgv is the argv each agent must be started with to continue session
 // sess-fake-1.
 var resumeArgv = map[string][]string{
+	"agy":    {"--input-format", "stream-json", "--output-format", "stream-json", "--mode", "default", "--conversation", "sess-fake-1"},
 	"claude": {"-p", "--output-format", "stream-json", "--verbose", "--resume", "sess-fake-1"},
 	"codex":  {"exec", "--json", "-s", "read-only", "resume", "sess-fake-1", "-"},
 }
@@ -648,6 +651,7 @@ func TestSubmitInvalidSession(t *testing.T) {
 
 func TestSubmitUnknownSession(t *testing.T) {
 	reason := map[string]string{
+		"agy":    `conversation "sess-fake-1" not found`,
 		"claude": "No conversation found with session ID: sess-fake-1",
 		"codex":  "no rollout found for thread id sess-fake-1",
 	}

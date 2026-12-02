@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/agent-in-the-shell/aits/internal/cli"
+	"github.com/agent-in-the-shell/aits/internal/shell"
 )
 
 // The website (site/, #174): index.html is written by hand; cli.html and
@@ -472,6 +473,13 @@ func TestSiteMatchesHelp(t *testing.T) {
 	for _, g := range avail {
 		if !slices.Contains(groups, g) {
 			t.Errorf("index.html lists %q as a command group; the help has no such group", g)
+		}
+	}
+	// Agents: every --agent alternative the synopsis shows is one aits
+	// runs, and every agent aits runs is shown (#176).
+	for _, alt := range matches(index, `<span class="o">--agent</span> <span class="a">([a-z|]+)</span>`) {
+		if got := strings.Split(alt, "|"); !slices.Equal(sorted(got), shell.Agents()) {
+			t.Errorf("index.html shows --agent %s, aits runs %q", alt, shell.Agents())
 		}
 	}
 	if strings.Contains(index, "planned") {

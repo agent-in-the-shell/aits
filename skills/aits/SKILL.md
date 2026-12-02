@@ -1,11 +1,11 @@
 ---
 name: aits
-description: Run Claude Code or Codex as a sub-agent from the shell, queue agent work and collect it later, find and continue an earlier agent conversation, or run scheduled commands with a timeout, a run record and deduplicated alerts, with the aits CLI. Use when asked to hand a prompt to another coding agent, get a second agent's review or fix, run agent jobs in the background, resume a past Claude Code or Codex session, or set up or check a cron or launchd job.
+description: Run Claude Code, Codex or Antigravity CLI (agy) as a sub-agent from the shell, queue agent work and collect it later, find and continue an earlier agent conversation, or run scheduled commands with a timeout, a run record and deduplicated alerts, with the aits CLI. Use when asked to hand a prompt to another coding agent, get a second agent's review or fix, run agent jobs in the background, resume a past Claude Code, Codex or agy session, or set up or check a cron or launchd job.
 ---
 
 # aits
 
-`aits` is one binary that drives vendor coding-agent CLIs (`claude`, `codex`)
+`aits` is one binary that drives vendor coding-agent CLIs (`claude`, `codex`, `agy`)
 for you and reports back in JSON. It never talks to a model itself: the
 agents use the user's own logins.
 
@@ -62,8 +62,8 @@ aits shell submit --agent codex --cwd ~/src/proj --json "Review internal/task fo
 {"status":"ok","agent":"codex","session_id":"…","answer":"…","exit_code":0,"duration_ms":81234}
 ```
 
-- `--agent` is required: `claude` or `codex`. Codex runs only inside a git
-  repository.
+- `--agent` is required: `claude`, `codex` or `agy` (Google's Antigravity
+  CLI, 1.5.20 or later). Codex runs only inside a git repository.
 - `--cwd DIR` is where the agent works (default: the current directory).
 - `--timeout DURATION` (default `30m`) stops the agent; raise it for big jobs.
 - `--env NAME` passes one variable from your environment to the agent;
@@ -72,7 +72,8 @@ aits shell submit --agent codex --cwd ~/src/proj --json "Review internal/task fo
 - `--session ID` continues the conversation `ID`: the `session_id` of an
   earlier result, or one from `aits session search`.
 - `--model MODEL` runs the agent with that model, named as its vendor names
-  it (`sonnet`, `opus` for Claude Code; a model id for Codex). Without it the
+  it (`sonnet`, `opus` for Claude Code; a model id for Codex; a slug from
+  `agy models` for agy). Without it the
   vendor's default runs. aits does not check the name: one the vendor
   rejects is `agent_failed`, with the vendor's message in `stderr_tail`.
 - `--write` lets the agent edit files and run commands; see below.
@@ -81,11 +82,13 @@ aits shell submit --agent codex --cwd ~/src/proj --json "Review internal/task fo
   `"Bash(git diff:*)"`, `mcp__server__tool`. Every other call that needs
   approval is still refused and listed in `denied_tools`. Without `--write`
   an allowed command runs outside any sandbox, with the network. It prints a
-  warning on stderr per tool; with codex it is `invalid_input`.
+  warning on stderr per tool; with codex or agy it is `invalid_input`.
 
 Without `--write` the agent can read but not change anything: Claude Code
 refuses tools that need approval (listed in `denied_tools`), Codex runs
-read-only. A refused tool does not change the status; the agent may have
+read-only, and agy runs in `--mode default`, which refuses edits and, under
+its default settings, commands (also in `denied_tools`). agy's own settings
+can allow more: aits cannot make an agy run strictly read-only. A refused tool does not change the status; the agent may have
 answered another way, so read `answer` and `denied_tools` together.
 `denied_calls` says what each refused call wanted, as `{tool, input}`:
 the command of a `Bash` call, the path of a file tool, the URL or the
@@ -145,6 +148,19 @@ Errors before the agent starts (no result, exit 1): `agent_not_found` (the
 vendor CLI is not on PATH), `agent_start_failed`, `stdin_failed`, `stopped`,
 `internal`. Exit 2: `invalid_input`, `unknown_flag`.
 
+### Antigravity CLI (agy)
+
+- aits never passes `--agent` to agy: since agy 1.5.17 a custom agent
+  draws quota at 4 times the standard rate (antigravity-cli#1890). Put
+  instructions in the prompt, `AGENTS.md` or `GEMINI.md`.
+- `aits session search` cannot read agy's conversations (SQLite with an
+  unpublished schema): keep the `session_id` aits returns, or find one with
+  `agy conversations list`.
+- From cron, launchd or SSH on macOS agy cannot read its keychain login
+  ("authentication required"): see `aits task --help`.
+- Parallel agy runs have failed with an empty conversation id
+  (`bad_agent_output`): rerun it.
+
 ### Writing files: --write
 
 `--write` lets the agent edit files and run commands in its working
@@ -157,7 +173,9 @@ Inside the sandbox, writes outside the working directory (and temp
 directories) fail, for example a build cache under `$HOME`. A command the
 sandbox stopped is not in `denied_tools`: it looks like any failed command,
 so if the agent reports permission errors, that is why. Codex keeps `.git`
-read-only: commit yourself afterwards. Claude Code leaves
+read-only: commit yourself afterwards. agy with `--write` approves edits
+and runs commands in its terminal sandbox, but its settings still decide
+which commands run. Claude Code leaves
 `.claude/.cc-writes` in the working directory.
 
 A typical review-then-fix:

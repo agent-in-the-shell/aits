@@ -8,7 +8,7 @@ Run coding agents from the command line: dispatch work to vendor agent CLIs,
 queue and follow up on it, search past agent sessions, and run the commands
 a scheduler starts — one Go binary, built for AI agents to call.
 
-> **Status:** pre-release. `aits shell submit` (Claude Code and Codex, with
+> **Status:** pre-release. `aits shell submit` (Claude Code, Codex and Antigravity CLI, with
 > `--session` to continue), `aits session search`, `aits task` and `aits job`
 > work.
 
@@ -32,7 +32,10 @@ prints
     {"status":"ok","agent":"claude","session_id":"…","answer":"…","exit_code":0,"duration_ms":12345}
 
 `--agent codex` runs Codex CLI the same way; Codex only runs inside a git
-repository. To continue a conversation, pass its `session_id` back:
+repository. `--agent agy` runs Google's Antigravity CLI (1.5.20 or later);
+aits never selects an agy custom agent, which draws quota at 4 times the
+standard rate, and cannot search agy's conversations (see
+`aits shell submit --help`). To continue a conversation, pass its `session_id` back:
 
     aits shell submit --agent claude --cwd ~/src/proj --session <session_id> --json "Now fix the first issue"
 
@@ -72,7 +75,7 @@ same commit.
 
 | Group | Job |
 | --- | --- |
-| `aits shell` | Run a prompt through a vendor agent CLI (Claude Code, Codex) and return the result and session id |
+| `aits shell` | Run a prompt through a vendor agent CLI (Claude Code, Codex, Antigravity CLI) and return the result and session id |
 | `aits task` | A local work queue: create tasks, run them through `shell`, and follow up on the same session (available) |
 | `aits job` | Run a scheduled command for cron or launchd: timeout, lock, bounded log, run record, deduplicated alerts through a hook (available) |
 | `aits session` | Full-text search over vendor transcripts; get back a resumable session id (available) |

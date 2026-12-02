@@ -45,7 +45,7 @@ for the command, StartInterval 300 for work or StartCalendarInterval for
 create, and EnvironmentVariables for what the job needs.
 
 A scheduled job does not get your shell's environment:
-  PATH   must reach aits and the agent CLI (claude, codex): cron's default
+  PATH   must reach aits and the agent CLI (claude, codex, agy): cron's default
          PATH has neither if they live in ~/.local/bin or Homebrew. Without
          the agent, the task fails with run status not_started.
   HOME   must be yours: the agent's login lives there, and the queue too
@@ -68,6 +68,15 @@ keychain refuses a write: two copies of one login can sign each other out.
 A token run has no claude.ai connectors. To keep the keychain login and its
 connectors, run the jobs from a LaunchAgent instead: declare them in a file
 and install it with "aits job apply FILE --sched".
+
+agy keeps its Google login in the same keychain on macOS, and fails with
+"authentication required" from cron or SSH. Run its jobs from a
+LaunchAgent ("aits job apply FILE --sched"), or use a Gemini API key: set
+"modelProvider": "gemini" in ~/.gemini/antigravity-cli/settings.json and
+have the work job's script export GEMINI_API_KEY from a mode-600 file, as
+above. aits passes GEMINI_API_KEY and AGY_ADC_AUTH (Application Default
+Credentials) to agy when they are set. An API key run bills the key, not
+your Antigravity plan's quota.
 
 A long unattended task may start background agents or workflows (claude):
 it waits for them until its --timeout, and ends incomplete, not done, if

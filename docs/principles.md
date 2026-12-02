@@ -208,7 +208,7 @@ description contains `Closes #`. "No copied code" and "no private details" are
 ## P12 — Test the built binary, never the user's environment
 
 **Rule.** Functional tests build `aits` and run it. Vendors are always fakes:
-fake `claude` and `codex` executables, fake upstream HTTP servers. Every test
+fake `claude`, `codex` and `agy` executables, fake upstream HTTP servers. Every test
 uses a temporary `AITS_HOME` and `HOME`, no external network and no accounts.
 Tests against real vendors are opt-in behind a build tag and are not part of
 default CI; they use the real `HOME`, where vendor credentials live, and keep
