@@ -267,9 +267,9 @@ func play(d dialect, scenario, dir, exe string) {
 	case "agy_denied": // agy only: actions soft-denied for want of approval; the run still succeeds
 		d.start()
 		r := agyResult("SUCCESS", "fake answer", "", sessionID)
-		r["result"].(map[string]any)["denied_actions"] = []any{"command(rm -rf build)", "write_file(/etc/hosts)"}
+		r["result"].(map[string]any)["denied_actions"] = []any{map[string]any{"action": "command", "display_name": "Bash"}, map[string]any{"action": "write_file", "display_name": "Edit"}}
 		emit(r)
-		os.Stderr.WriteString("agy: denied command(rm -rf build); allow it with permissions.allow\n")
+		os.Stderr.WriteString("jetski: a tool required the \"command\" permission that headless mode cannot prompt for, so it was auto-denied.\n")
 	case "agy_api_error": // agy only: a model API failure, exit 3 and an AGY_ERROR line
 		d.start()
 		emit(agyResult("ERROR", "", "model unavailable", sessionID))

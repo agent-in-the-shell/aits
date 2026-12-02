@@ -101,9 +101,10 @@ Result fields:
                agent may have finished another way.
   denied_calls With denied_tools: one {tool, input} per call, in the same
                order. input is the call's command, file_path,
-               notebook_path, path, url or pattern (the first it has); for
-               agy, the target of its action(target); at most 500 bytes;
-               none for a call without one. Claude Code
+               notebook_path, path, url or pattern (the first it has), at
+               most 500 bytes; none for a call without one, and none for
+               agy, which names each kind of action refused (command,
+               write_file) once, without its target. Claude Code
                refuses a loop or a command substitution (for, $(...))
                even when each command in it is allowed; a pipe of
                allowed commands runs. Put such a step in a script.
@@ -122,9 +123,9 @@ Result fields:
                included), cached_input_tokens, output_tokens and, Claude
                Code only, cost_usd as Claude Code prices it. Claude
                Code's figures cover the whole run, subagents included;
-               Codex's add up its turns; agy's cover the conversation so
-               far, earlier turns of a resumed one included. aits
-               enforces no budget.
+               Codex's add up its turns; agy's cover the run, a resumed
+               conversation's earlier turns not included. aits enforces
+               no budget.
 
 Statuses:
   ok                The agent answered.
@@ -179,13 +180,16 @@ settings still apply. shell submit (once the agent starts) and task create
   codex   -s workspace-write: commands write in the working directory, /tmp
           and $TMPDIR; .git stays read-only. Without --write codex gets
           -s read-only, a resumed session too.
-  agy     --mode accept-edits --sandbox: workspace edits are approved;
-          commands run in agy's terminal sandbox and still follow your
-          agy settings (toolPermission, permissions.allow), so with the
-          default request-review a command is refused and listed in
-          denied_tools. Without --write agy gets --mode default: edits
-          and, under request-review, commands are refused. agy's settings
-          can widen either: aits cannot make an agy run read-only.
+  agy     --settings with agentMode accept-edits, toolPermission
+          proceed-in-sandbox and the terminal sandbox on: workspace edits
+          are approved, and commands run without asking inside the
+          sandbox, which keeps their writes to the working directory and
+          has no network; a command that needs to leave it is refused.
+          Without --write agy gets --settings with the default agent mode
+          and toolPermission request-review: edits and commands are
+          refused and listed in denied_tools. These settings are for the
+          run only and override yours, but your permissions.allow rules
+          still apply.
 A write anywhere else fails, such as a build cache under $HOME. A command the
 sandbox stops is not in denied_tools: it looks like any failed command.
 Claude Code leaves .claude/.cc-writes in the working directory.
@@ -204,14 +208,16 @@ is invalid_input. Like --write it warns on stderr, once per tool:
 
 Antigravity CLI (--agent agy): needs agy 1.5.20 or later (earlier ones
 start a new conversation when --session names an unknown one). aits runs
-  agy --input-format stream-json --output-format stream-json --mode MODE
+  agy --input-format stream-json --output-format stream-json --settings JSON
 with the prompt on stdin as one {"event":"user",...} line, never in argv,
 and sets AGY_CLI_DISABLE_AUTO_UPDATE=true so a run does not update agy.
 aits never passes --agent: since agy 1.5.17 a conversation run by a custom
 agent (--agent, plugin agents and their subagents) draws quota at 4 times
 the standard rate (google-antigravity/antigravity-cli#1890); put
 instructions in AGENTS.md or GEMINI.md instead. A result status other than
-SUCCESS, or a finished_reason, is agent_failed. Its transcripts cannot be
+SUCCESS, or a finished_reason, is agent_failed. When every action agy
+tried was refused it may end with an empty answer: bad_agent_output, with
+denied_tools saying why. Its transcripts cannot be
 searched (aits session search --help). Parallel agy runs have been seen to
 fail with an empty conversation id (bad_agent_output). agy runs a
 workspace's .agents/hooks.json without asking (antigravity-cli#1400), so
@@ -508,13 +514,16 @@ settings still apply. shell submit (once the agent starts) and task create
   codex   -s workspace-write: commands write in the working directory, /tmp
           and $TMPDIR; .git stays read-only. Without --write codex gets
           -s read-only, a resumed session too.
-  agy     --mode accept-edits --sandbox: workspace edits are approved;
-          commands run in agy's terminal sandbox and still follow your
-          agy settings (toolPermission, permissions.allow), so with the
-          default request-review a command is refused and listed in
-          denied_tools. Without --write agy gets --mode default: edits
-          and, under request-review, commands are refused. agy's settings
-          can widen either: aits cannot make an agy run read-only.
+  agy     --settings with agentMode accept-edits, toolPermission
+          proceed-in-sandbox and the terminal sandbox on: workspace edits
+          are approved, and commands run without asking inside the
+          sandbox, which keeps their writes to the working directory and
+          has no network; a command that needs to leave it is refused.
+          Without --write agy gets --settings with the default agent mode
+          and toolPermission request-review: edits and commands are
+          refused and listed in denied_tools. These settings are for the
+          run only and override yours, but your permissions.allow rules
+          still apply.
 A write anywhere else fails, such as a build cache under $HOME. A command the
 sandbox stops is not in denied_tools: it looks like any failed command.
 Claude Code leaves .claude/.cc-writes in the working directory.

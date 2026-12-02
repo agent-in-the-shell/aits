@@ -176,9 +176,10 @@ denied_tools Claude Code and agy, on every status: the tool of each
              agent may have finished another way.
 denied_calls With denied_tools: one {tool, input} per call, in the same
              order. input is the call&#39;s command, file_path,
-             notebook_path, path, url or pattern (the first it has); for
-             agy, the target of its action(target); at most 500 bytes;
-             none for a call without one. Claude Code
+             notebook_path, path, url or pattern (the first it has), at
+             most 500 bytes; none for a call without one, and none for
+             agy, which names each kind of action refused (command,
+             write_file) once, without its target. Claude Code
              refuses a loop or a command substitution (for, $(...))
              even when each command in it is allowed; a pipe of
              allowed commands runs. Put such a step in a script.
@@ -197,9 +198,9 @@ usage        What the run spent, when the agent reported it, on any
              included), cached_input_tokens, output_tokens and, Claude
              Code only, cost_usd as Claude Code prices it. Claude
              Code&#39;s figures cover the whole run, subagents included;
-             Codex&#39;s add up its turns; agy&#39;s cover the conversation so
-             far, earlier turns of a resumed one included. aits
-             enforces no budget.</pre>
+             Codex&#39;s add up its turns; agy&#39;s cover the run, a resumed
+             conversation&#39;s earlier turns not included. aits enforces
+             no budget.</pre>
     <h3>Statuses</h3>
 <pre class="out-block">ok                The agent answered.
 agent_failed      The agent exited non-zero or reported an error.
@@ -227,19 +228,22 @@ information to go on, and &#34;state&#34;:&#34;failed&#34; when you could not do
 codex   -s workspace-write: commands write in the working directory, /tmp
         and $TMPDIR; .git stays read-only. Without --write codex gets
         -s read-only, a resumed session too.
-agy     --mode accept-edits --sandbox: workspace edits are approved;
-        commands run in agy&#39;s terminal sandbox and still follow your
-        agy settings (toolPermission, permissions.allow), so with the
-        default request-review a command is refused and listed in
-        denied_tools. Without --write agy gets --mode default: edits
-        and, under request-review, commands are refused. agy&#39;s settings
-        can widen either: aits cannot make an agy run read-only.</pre>
+agy     --settings with agentMode accept-edits, toolPermission
+        proceed-in-sandbox and the terminal sandbox on: workspace edits
+        are approved, and commands run without asking inside the
+        sandbox, which keeps their writes to the working directory and
+        has no network; a command that needs to leave it is refused.
+        Without --write agy gets --settings with the default agent mode
+        and toolPermission request-review: edits and commands are
+        refused and listed in denied_tools. These settings are for the
+        run only and override yours, but your permissions.allow rules
+        still apply.</pre>
     <p>A write anywhere else fails, such as a build cache under $HOME. A command the sandbox stops is not in denied_tools: it looks like any failed command. Claude Code leaves .claude/.cc-writes in the working directory.</p>
     <p>Allowed tools (<code>--allow-tool</code> TOOL): the agent runs TOOL without asking, for this invocation only; every other call that needs approval is still refused and listed in denied_tools. TOOL is Claude Code&#39;s own syntax, such as Read, &#34;Bash(git diff:*)&#34; or mcp__server__tool, passed as <code>--allowed</code>Tools TOOL; aits does not check that it exists. Without <code>--write</code> an allowed command runs outside any sandbox, with the network; with <code>--write</code> it runs in the sandbox. codex and agy take no list of allowed tools: <code>--allow-tool</code> with them is invalid_input (agy reads its allow rules only from its settings file). A TOOL that is empty, starts with &#34;-&#34;, or has a comma or control characters is invalid_input. Like <code>--write</code> it warns on stderr, once per tool:</p>
 <pre class="out-block">aits: warning: --allow-tool lets the agent run TOOL without asking</pre>
     <p><b>Antigravity CLI (--agent agy).</b> needs agy 1.5.20 or later (earlier ones start a new conversation when <code>--session</code> names an unknown one). aits runs</p>
-<pre class="out-block">agy --input-format stream-json --output-format stream-json --mode MODE</pre>
-    <p>with the prompt on stdin as one {&#34;event&#34;:&#34;user&#34;,...} line, never in argv, and sets AGY_CLI_DISABLE_AUTO_UPDATE=true so a run does not update agy. aits never passes <code>--agent</code>: since agy 1.5.17 a conversation run by a custom agent (<code>--agent</code>, plugin agents and their subagents) draws quota at 4 times the standard rate (google-antigravity/antigravity-cli#1890); put instructions in AGENTS.md or GEMINI.md instead. A result status other than SUCCESS, or a finished_reason, is agent_failed. Its transcripts cannot be searched (aits session search <code>--help</code>). Parallel agy runs have been seen to fail with an empty conversation id (bad_agent_output). agy runs a workspace&#39;s .agents/hooks.json without asking (antigravity-cli#1400), so run it only in repositories you trust.</p>
+<pre class="out-block">agy --input-format stream-json --output-format stream-json --settings JSON</pre>
+    <p>with the prompt on stdin as one {&#34;event&#34;:&#34;user&#34;,...} line, never in argv, and sets AGY_CLI_DISABLE_AUTO_UPDATE=true so a run does not update agy. aits never passes <code>--agent</code>: since agy 1.5.17 a conversation run by a custom agent (<code>--agent</code>, plugin agents and their subagents) draws quota at 4 times the standard rate (google-antigravity/antigravity-cli#1890); put instructions in AGENTS.md or GEMINI.md instead. A result status other than SUCCESS, or a finished_reason, is agent_failed. When every action agy tried was refused it may end with an empty answer: bad_agent_output, with denied_tools saying why. Its transcripts cannot be searched (aits session search <code>--help</code>). Parallel agy runs have been seen to fail with an empty conversation id (bad_agent_output). agy runs a workspace&#39;s .agents/hooks.json without asking (antigravity-cli#1400), so run it only in repositories you trust.</p>
     <h3>Errors (nothing was started)</h3>
 <pre class="out-block">unknown_flag        exit 2  No such flag for this command.
 invalid_input       exit 2  A flag value, the prompt or an argument is invalid.
@@ -425,13 +429,16 @@ HOME   must be yours: the agent&#39;s login lives there, and the queue too
 codex   -s workspace-write: commands write in the working directory, /tmp
         and $TMPDIR; .git stays read-only. Without --write codex gets
         -s read-only, a resumed session too.
-agy     --mode accept-edits --sandbox: workspace edits are approved;
-        commands run in agy&#39;s terminal sandbox and still follow your
-        agy settings (toolPermission, permissions.allow), so with the
-        default request-review a command is refused and listed in
-        denied_tools. Without --write agy gets --mode default: edits
-        and, under request-review, commands are refused. agy&#39;s settings
-        can widen either: aits cannot make an agy run read-only.</pre>
+agy     --settings with agentMode accept-edits, toolPermission
+        proceed-in-sandbox and the terminal sandbox on: workspace edits
+        are approved, and commands run without asking inside the
+        sandbox, which keeps their writes to the working directory and
+        has no network; a command that needs to leave it is refused.
+        Without --write agy gets --settings with the default agent mode
+        and toolPermission request-review: edits and commands are
+        refused and listed in denied_tools. These settings are for the
+        run only and override yours, but your permissions.allow rules
+        still apply.</pre>
     <p>A write anywhere else fails, such as a build cache under $HOME. A command the sandbox stops is not in denied_tools: it looks like any failed command. Claude Code leaves .claude/.cc-writes in the working directory.</p>
     <p>Allowed tools (<code>--allow-tool</code> TOOL): the agent runs TOOL without asking, for this invocation only; every other call that needs approval is still refused and listed in denied_tools. TOOL is Claude Code&#39;s own syntax, such as Read, &#34;Bash(git diff:*)&#34; or mcp__server__tool, passed as <code>--allowed</code>Tools TOOL; aits does not check that it exists. Without <code>--write</code> an allowed command runs outside any sandbox, with the network; with <code>--write</code> it runs in the sandbox. codex and agy take no list of allowed tools: <code>--allow-tool</code> with them is invalid_input (agy reads its allow rules only from its settings file). A TOOL that is empty, starts with &#34;-&#34;, or has a comma or control characters is invalid_input. Like <code>--write</code> it warns on stderr, once per tool:</p>
 <pre class="out-block">aits: warning: --allow-tool lets the agent run TOOL without asking</pre>

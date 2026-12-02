@@ -1,25 +1,32 @@
 package shell
 
 import (
-	"cmp"
 	"encoding/json"
 	"strings"
 )
 
+// agySettings are the session-only settings each run gets (--settings, never
+// saved), so the user's agentMode and toolPermission never widen it (P9).
+// Read-only: the default agent mode and request-review, under which agy
+// refuses edits and commands it cannot ask about. --write: workspace edits
+// are approved, and commands run without asking only inside the terminal
+// sandbox, which keeps them to the workspace with no network. agy has no
+// "default" value for --mode: it warns and runs in auto mode (#176).
+const (
+	agyReadOnly = `{"agentMode":"","toolPermission":"request-review"}`
+	agyWrite    = `{"agentMode":"accept-edits","toolPermission":"proceed-in-sandbox","enableTerminalSandbox":true}`
+)
+
 // agyArgv runs one headless turn of Antigravity CLI (#176). The prompt goes
-// on stdin as a stream-json user event (agyInput), never with -p (P8). Every
-// run names its mode, so a mode in the user's settings never widens it (P9):
-// default soft-denies edits and, under the default toolPermission, commands;
-// --write approves workspace edits and runs commands in the terminal sandbox.
-// aits never passes --agent: a custom agent draws quota at four times the
+// on stdin as a stream-json user event (agyInput), never with -p (P8). aits
+// never passes --agent: a custom agent draws quota at four times the
 // standard rate (antigravity-cli#1890).
 func agyArgv(r Request) []string {
-	args := []string{"--input-format", "stream-json", "--output-format", "stream-json"}
+	settings := agyReadOnly
 	if r.Write {
-		args = append(args, "--mode", "accept-edits", "--sandbox")
-	} else {
-		args = append(args, "--mode", "default")
+		settings = agyWrite
 	}
+	args := []string{"--input-format", "stream-json", "--output-format", "stream-json", "--settings", settings}
 	if r.Model != "" {
 		args = append(args, "--model", r.Model)
 	}
@@ -92,7 +99,7 @@ func parseAgy(ev *events, line []byte) bool {
 	if r.ConversationID != "" {
 		ev.setSession(r.ConversationID)
 	}
-	if u := r.Usage; u != nil { // for the whole conversation so far: one turn per run
+	if u := r.Usage; u != nil { // for this process: one turn per run
 		ev.usage = &Usage{InputTokens: u.InputTokens, CachedInputTokens: u.CacheReadTokens, OutputTokens: u.OutputTokens}
 	}
 	ev.denied, ev.calls = agyDenied(r.DeniedActions)
@@ -112,44 +119,25 @@ func parseAgy(ev *events, line []byte) bool {
 	return true
 }
 
-// agyDenied reads the actions agy refused for want of approval. agy names an
-// action in its permission rule syntax, action(target), or as an object with
-// a name; the list is kept only if every entry names its action (P6).
+// agyDenied reads the actions agy refused for want of approval, such as
+// {"action":"command","display_name":"Bash"}: one entry per kind of action,
+// without its target. The list is kept only if every entry names its action
+// (P6).
 func agyDenied(raw json.RawMessage) ([]string, []DeniedCall) {
-	var list []json.RawMessage
+	var list []struct {
+		Action string `json:"action"`
+	}
 	if len(raw) == 0 || json.Unmarshal(raw, &list) != nil || len(list) == 0 {
 		return nil, nil
 	}
 	var tools []string
 	var calls []DeniedCall
-	for _, item := range list {
-		var c DeniedCall
-		var s string
-		if json.Unmarshal(item, &s) == nil {
-			c.Tool, c.Input = s, ""
-			if name, rest, ok := strings.Cut(s, "("); ok && strings.HasSuffix(rest, ")") {
-				c.Tool, c.Input = name, rest[:len(rest)-1]
-			}
-		} else {
-			var o struct {
-				Action   string `json:"action"`
-				Tool     string `json:"tool"`
-				ToolName string `json:"tool_name"`
-				Name     string `json:"name"`
-				Target   string `json:"target"`
-			}
-			if json.Unmarshal(item, &o) != nil {
-				return nil, nil
-			}
-			c.Tool = cmp.Or(o.Action, o.Tool, o.ToolName, o.Name)
-			c.Input = o.Target
-		}
-		if c.Tool == "" {
+	for _, d := range list {
+		if d.Action == "" {
 			return nil, nil
 		}
-		c.Input = cut(c.Input, deniedInputMax)
-		tools = append(tools, c.Tool)
-		calls = append(calls, c)
+		tools = append(tools, d.Action)
+		calls = append(calls, DeniedCall{Tool: d.Action})
 	}
 	return tools, calls
 }

@@ -63,14 +63,13 @@ func TestAgyDenied(t *testing.T) {
 		tools []string
 		calls []DeniedCall
 	}{
-		{`["command(rm -rf build)","write_file"]`, []string{"command", "write_file"},
-			[]DeniedCall{{Tool: "command", Input: "rm -rf build"}, {Tool: "write_file"}}},
-		{`[{"action":"run_command","target":"make"},{"tool_name":"write_to_file"}]`, []string{"run_command", "write_to_file"},
-			[]DeniedCall{{Tool: "run_command", Input: "make"}, {Tool: "write_to_file"}}},
+		// As agy 1.5.21 reports a refused command and a refused edit.
+		{`[{"action":"command","display_name":"Bash"},{"action":"write_file","display_name":"Edit"}]`,
+			[]string{"command", "write_file"}, []DeniedCall{{Tool: "command"}, {Tool: "write_file"}}},
 		{`[]`, nil, nil},
 		{`null`, nil, nil},
-		{`["command(x)",{"id":1}]`, nil, nil}, // an entry without a name drops the list (P6)
-		{`["command(x)",3]`, nil, nil},
+		{`[{"action":"command"},{"display_name":"Bash"}]`, nil, nil}, // an entry without an action drops the list (P6)
+		{`["command"]`, nil, nil},
 	}
 	for _, tt := range tests {
 		tools, calls := agyDenied(json.RawMessage(tt.raw))
@@ -86,9 +85,9 @@ func TestAgyArgvAndInput(t *testing.T) {
 		r    Request
 		want []string
 	}{
-		{Request{}, append(slices.Clone(base), "--mode", "default")},
+		{Request{}, append(slices.Clone(base), "--settings", agyReadOnly)},
 		{Request{Write: true, Model: "gemini-4-hydrogen-medium", Session: "c3b6"},
-			append(slices.Clone(base), "--mode", "accept-edits", "--sandbox", "--model", "gemini-4-hydrogen-medium", "--conversation", "c3b6")},
+			append(slices.Clone(base), "--settings", agyWrite, "--model", "gemini-4-hydrogen-medium", "--conversation", "c3b6")},
 	}
 	for _, tt := range tests {
 		got := agyArgv(tt.r)
@@ -96,7 +95,7 @@ func TestAgyArgvAndInput(t *testing.T) {
 			t.Errorf("argv(%+v) = %q, want %q", tt.r, got, tt.want)
 		}
 		for _, a := range got {
-			if a == "--agent" || a == "--dangerously-skip-permissions" || a == "-p" {
+			if a == "--agent" || a == "--dangerously-skip-permissions" || a == "-p" || a == "--mode" {
 				t.Errorf("argv has %s: %q", a, got)
 			}
 		}
@@ -111,6 +110,17 @@ func TestAgyArgvAndInput(t *testing.T) {
 	if err := json.Unmarshal([]byte(in), &e); err != nil || e.Event != "user" || e.Message.Content != "line one\nline \"two\"" ||
 		in[len(in)-1] != '\n' || slices.Contains([]byte(in[:len(in)-1]), '\n') {
 		t.Errorf("input = %q (%v)", in, err)
+	}
+}
+
+// The settings are JSON objects of agy's settings keys, so agy cannot read
+// them as a file path.
+func TestAgySettings(t *testing.T) {
+	for _, s := range []string{agyReadOnly, agyWrite} {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(s), &m); err != nil || m["toolPermission"] == nil {
+			t.Errorf("%s: %v", s, err)
+		}
 	}
 }
 

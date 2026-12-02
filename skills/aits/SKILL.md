@@ -86,9 +86,9 @@ aits shell submit --agent codex --cwd ~/src/proj --json "Review internal/task fo
 
 Without `--write` the agent can read but not change anything: Claude Code
 refuses tools that need approval (listed in `denied_tools`), Codex runs
-read-only, and agy runs in `--mode default`, which refuses edits and, under
-its default settings, commands (also in `denied_tools`). agy's own settings
-can allow more: aits cannot make an agy run strictly read-only. A refused tool does not change the status; the agent may have
+read-only, and agy refuses edits and commands (in `denied_tools` as
+`write_file` and `command`, without their targets). Your agy
+`permissions.allow` rules still apply. A refused tool does not change the status; the agent may have
 answered another way, so read `answer` and `denied_tools` together.
 `denied_calls` says what each refused call wanted, as `{tool, input}`:
 the command of a `Bash` call, the path of a file tool, the URL or the
@@ -174,8 +174,8 @@ directories) fail, for example a build cache under `$HOME`. A command the
 sandbox stopped is not in `denied_tools`: it looks like any failed command,
 so if the agent reports permission errors, that is why. Codex keeps `.git`
 read-only: commit yourself afterwards. agy with `--write` approves edits
-and runs commands in its terminal sandbox, but its settings still decide
-which commands run. Claude Code leaves
+and runs commands in its terminal sandbox (no network, writes only in the
+working directory). Claude Code leaves
 `.claude/.cc-writes` in the working directory.
 
 A typical review-then-fix:

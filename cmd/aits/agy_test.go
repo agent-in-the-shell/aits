@@ -6,6 +6,14 @@ import (
 	"testing"
 )
 
+// agyReadOnly and agyWrite are the --settings each agy run gets, as checked
+// against agy 1.5.21: refused edits and commands without --write; workspace
+// edits and sandboxed commands with it (#176).
+const (
+	agyReadOnly = `{"agentMode":"","toolPermission":"request-review"}`
+	agyWrite    = `{"agentMode":"accept-edits","toolPermission":"proceed-in-sandbox","enableTerminalSandbox":true}`
+)
+
 // agy-specific behaviour (#176); the shared scenarios run against agy through
 // eachAgent. The fake agy fails unless its stdin is exactly one stream-json
 // user event, and records that event's content as the prompt.
@@ -28,7 +36,7 @@ func TestAgyPromptEvent(t *testing.T) {
 func TestAgyDenied(t *testing.T) {
 	out := call{path: vendorAs(t, "agy", "agy_denied"), args: agentArgs("agy", "--json", "hi")}.run(t)
 	r := decode(t, out.stdout)
-	want := []deniedCall{{Tool: "command", Input: "rm -rf build"}, {Tool: "write_file", Input: "/etc/hosts"}}
+	want := []deniedCall{{Tool: "command"}, {Tool: "write_file"}}
 	if out.code != 0 || r.Status != "ok" || !slices.Equal(r.DeniedTools, []string{"command", "write_file"}) || !slices.Equal(r.DeniedCalls, want) {
 		t.Fatalf("code=%d result=%+v", out.code, r)
 	}

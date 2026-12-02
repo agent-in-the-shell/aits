@@ -75,7 +75,7 @@ func eachAgent(t *testing.T, f func(t *testing.T, agent string)) {
 // agentArgv is the argv each agent must be started with; the prompt is never
 // in it (P8).
 var agentArgv = map[string][]string{
-	"agy":    {"--input-format", "stream-json", "--output-format", "stream-json", "--mode", "default"},
+	"agy":    {"--input-format", "stream-json", "--output-format", "stream-json", "--settings", agyReadOnly},
 	"claude": {"-p", "--output-format", "stream-json", "--verbose"},
 	"codex":  {"exec", "--json", "-s", "read-only", "-"},
 }
@@ -610,7 +610,7 @@ func TestSubmitBadOutput(t *testing.T) {
 // resumeArgv is the argv each agent must be started with to continue session
 // sess-fake-1.
 var resumeArgv = map[string][]string{
-	"agy":    {"--input-format", "stream-json", "--output-format", "stream-json", "--mode", "default", "--conversation", "sess-fake-1"},
+	"agy":    {"--input-format", "stream-json", "--output-format", "stream-json", "--settings", agyReadOnly, "--conversation", "sess-fake-1"},
 	"claude": {"-p", "--output-format", "stream-json", "--verbose", "--resume", "sess-fake-1"},
 	"codex":  {"exec", "--json", "-s", "read-only", "resume", "sess-fake-1", "-"},
 }
