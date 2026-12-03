@@ -111,7 +111,19 @@ func (h *home) serve(extra ...string) *server {
 			<-s.done
 		}
 	})
-	h.until("serve holds the lock", func(st status) bool { return st.Serving })
+	deadline := time.Now().Add(10 * time.Second)
+	for !h.status().Serving {
+		select {
+		case err := <-s.done: // serve exited before it held the lock
+			out := finish(h.t, err, stdout, stderr)
+			h.t.Fatalf("serve exited before it held the lock: code=%d stdout=%q stderr=%q", out.code, out.stdout, out.stderr)
+		default:
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatal("waited 10s for serve to hold the lock")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	return s
 }
 
@@ -338,6 +350,52 @@ func TestSecondServe(t *testing.T) {
 	}
 	if out := s.stop(t); out.code != 0 {
 		t.Errorf("first serve: code=%d stdout=%q stderr=%q", out.code, out.stdout, out.stderr)
+	}
+}
+
+// holdLock takes serve.lock as a status probe does, and returns its release.
+func (h *home) holdLock() func() {
+	h.t.Helper()
+	h.status() // creates the directories
+	f, err := os.OpenFile(filepath.Join(h.aits, "gw", "serve.lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		h.t.Fatal(err)
+	}
+	return func() { f.Close() }
+}
+
+// TestServeDuringProbe checks that a serve starting while a status probe
+// holds the lock for a moment waits for it instead of exiting with
+// already_serving (#178).
+func TestServeDuringProbe(t *testing.T) {
+	h := newHome(t)
+	release := h.holdLock()
+	time.AfterFunc(300*time.Millisecond, release)
+	s := h.serve()
+	if out := s.stop(t); out.code != 0 || !strings.Contains(out.stdout, `"status":"stopped"`) {
+		t.Errorf("serve: code=%d stdout=%q stderr=%q", out.code, out.stdout, out.stderr)
+	}
+}
+
+// TestStopWhileStarting checks that SIGTERM before serve holds the lock is
+// a stop, exit 0, not a failure (#178).
+func TestStopWhileStarting(t *testing.T) {
+	h := newHome(t)
+	defer h.holdLock()()
+	cmd, stdout, stderr := h.command("serve", "--json")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	out := finish(t, cmd.Wait(), stdout, stderr)
+	if out.code != 0 || !strings.Contains(out.stdout, `"ingested":0`) {
+		t.Errorf("serve: code=%d stdout=%q stderr=%q", out.code, out.stdout, out.stderr)
 	}
 }
 
