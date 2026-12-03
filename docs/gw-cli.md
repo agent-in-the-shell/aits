@@ -147,7 +147,9 @@ in $AITS_HOME/gw/gw.db (SQLite) and removes its spool file. An event whose
 (KIND, --source-id) is already recorded is counted as a duplicate, not
 recorded again. A spool file that is not an event is moved to
 spool/rejected and reported on stderr; serve keeps going. Only one serve
-runs at a time.
+runs at a time: a serve that finds the lock taken tries again for 2s, since
+status takes it for an instant to see whether serve is running, and then
+exits with already_serving.
 
 With --inbox DIR, each poll also walks DIR and its subdirectories, which
 another program owns, and copies each regular file whose name does not start
@@ -164,7 +166,8 @@ the mode of anything there. Each name is copied once; a restart does not copy
 recorded names again. A file that cannot be copied (a symlink, an unreadable
 file) is reported once on stderr and skipped.
 
-SIGTERM, SIGINT or SIGHUP stops it after the event in hand.
+SIGTERM, SIGINT or SIGHUP stops it after the event in hand, also while it
+is still starting.
 
 Output: on stop, "stopped: N events ingested"; with --json
 {"status":"stopped","ingested":N}, where N counts events read from the spool,

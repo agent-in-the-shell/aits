@@ -19,6 +19,11 @@ import (
 // pollEvery is how often serve reads the spool.
 const pollEvery = 500 * time.Millisecond
 
+// lockWait is how long serve keeps trying a serve lock it finds taken. A
+// status probe takes the same lock for an instant (see serving), so a serve
+// that starts during a probe must not read it as another serve (#178).
+const lockWait = 2 * time.Second
+
 // paths are the gateway's files under $AITS_HOME/gw (P7).
 type paths struct {
 	dir      string // $AITS_HOME/gw: gw.db and serve.lock
@@ -123,23 +128,20 @@ var errServing = errors.New("another aits-gw serve is running")
 // many events it recorded. The lock is a flock the kernel releases when serve
 // exits, so a crash leaves nothing to repair (P10).
 func serve(ctx context.Context, p paths, inboxDir string, stderr io.Writer) (int, error) {
-	unlock, err := store.TryLock(p.lock(), true)
-	if errors.Is(err, store.ErrLocked) {
-		return 0, errServing
-	}
-	if err != nil {
+	unlock, err := lock(ctx, p)
+	if err != nil || unlock == nil {
 		return 0, err
 	}
 	defer unlock()
 	db, err := openDB(ctx, p.dir)
 	if err != nil {
-		return 0, err
+		return 0, stopped(ctx, err)
 	}
 	defer db.Close()
 	var in *inbox
 	if inboxDir != "" {
 		if in, err = openInbox(ctx, db, inboxDir); err != nil {
-			return 0, err
+			return 0, stopped(ctx, err)
 		}
 	}
 	total := 0
@@ -166,7 +168,37 @@ func serve(ctx context.Context, p paths, inboxDir string, stderr io.Writer) (int
 	}
 }
 
-// serving reports whether a serve holds the lock now.
+// lock takes the serve lock, trying again for lockWait while it is taken. It
+// returns a nil unlock and no error if ctx ends first.
+func lock(ctx context.Context, p paths) (func(), error) {
+	deadline := time.Now().Add(lockWait)
+	for {
+		unlock, err := store.TryLock(p.lock(), true)
+		if !errors.Is(err, store.ErrLocked) {
+			return unlock, err
+		}
+		if time.Now().After(deadline) {
+			return nil, errServing
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// stopped is err from a step that ctx ended, which is a stop, not a failure:
+// SIGTERM may come while serve starts.
+func stopped(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+// serving reports whether a serve holds the lock now. It takes the lock for
+// an instant to find out, which is why serve retries a taken lock (lock).
 func serving(p paths) (bool, error) {
 	unlock, err := store.TryLock(p.lock(), false)
 	switch {
