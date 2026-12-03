@@ -111,7 +111,19 @@ func (h *home) serve(extra ...string) *server {
 			<-s.done
 		}
 	})
-	h.until("serve holds the lock", func(st status) bool { return st.Serving })
+	deadline := time.Now().Add(10 * time.Second)
+	for !h.status().Serving {
+		select {
+		case err := <-s.done: // serve exited before it held the lock
+			out := finish(h.t, err, stdout, stderr)
+			h.t.Fatalf("serve exited before it held the lock: code=%d stdout=%q stderr=%q", out.code, out.stdout, out.stderr)
+		default:
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatal("waited 10s for serve to hold the lock")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	return s
 }
 
