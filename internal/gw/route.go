@@ -28,6 +28,10 @@ type Routes struct {
 	// Ambiguous is the route of an event that rules of one group send to
 	// more than one route.
 	Ambiguous string `json:"ambiguous"`
+	// DoneDir names the subdirectory of an inbox where its consumer files
+	// what it handled (such as "done"); serve acks a delivery whose file is
+	// there (#186). "" acks none that way.
+	DoneDir string `json:"done_dir,omitempty"`
 }
 
 // Rule matches an inbox.file event. Every condition given must hold; a rule
@@ -46,6 +50,9 @@ type Rule struct {
 	// Group: when the first matching rule has a group, every rule of that
 	// group is tried, and more than one route among them is ambiguous.
 	Group string `json:"group,omitempty"`
+	// Requires lists the evidence an ack of an event this rule routes must
+	// give: KEY → a string the value must contain, such as a link's host.
+	Requires map[string]string `json:"requires,omitempty"`
 
 	globs []*regexp.Regexp
 }
@@ -91,6 +98,9 @@ func parseRoutes(path string, b []byte) (*Routes, error) {
 	if len(r.Rules) == 0 {
 		return nil, bad("has no rules")
 	}
+	if d := r.DoneDir; d != "" && (d == "." || d == ".." || strings.ContainsAny(d, `/\`) || strings.HasPrefix(d, ".")) {
+		return nil, bad("done_dir %q is not one directory name", d)
+	}
 	if why := validName(r.Ambiguous); r.Ambiguous != "" && why != "" {
 		return nil, bad("ambiguous route %q %s", r.Ambiguous, why)
 	}
@@ -112,6 +122,11 @@ func parseRoutes(path string, b []byte) (*Routes, error) {
 			re := "^" + strings.NewReplacer(`\*`, ".*", `\?`, ".").Replace(regexp.QuoteMeta(g)) + "$"
 			rule.globs = append(rule.globs, regexp.MustCompile("(?s)"+re))
 		}
+		for k := range rule.Requires {
+			if why := validName(k); why != "" {
+				return nil, bad("rule %d: requires key %q %s", i+1, k, why)
+			}
+		}
 		if rule.Group != "" && r.Ambiguous == "" {
 			return nil, bad("rule %d has a group, so the file needs an ambiguous route", i+1)
 		}
@@ -125,6 +140,15 @@ type routed struct {
 	Route     string   `json:"route"`
 	Rule      int      `json:"rule"`
 	Ambiguous []string `json:"ambiguous,omitempty"`
+}
+
+// requires is the evidence an ack of an event routed so must give: the
+// matching rule's, unless the route is the ambiguous one.
+func (r *Routes) requires(to routed) map[string]string {
+	if to.Rule == 0 || len(to.Ambiguous) > 0 {
+		return nil
+	}
+	return r.Rules[to.Rule-1].Requires
 }
 
 // fileFields are the strings of the inbox file's JSON object; a file that is
@@ -252,6 +276,13 @@ func recordRoutes(ctx context.Context, db *sql.DB, r *Routes, now time.Time) (in
 	}
 	at := now.UTC().Format(time.RFC3339Nano)
 	for _, t := range list {
+		// The delivery first: a crash before the route is recorded routes
+		// the event again, and the delivery is not put twice.
+		if t.to.Route != "" {
+			if err := queueDelivery(ctx, db, t.id, t.to.Route, r.requires(t.to), at); err != nil {
+				return 0, err
+			}
+		}
 		_, err := db.ExecContext(ctx, `INSERT INTO event_routes (event_id, route, rule, ambiguous, routed_at)
 			VALUES (?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING`,
 			t.id, t.to.Route, t.to.Rule, strings.Join(t.to.Ambiguous, " "), at)

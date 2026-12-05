@@ -8,15 +8,19 @@ Generated from the help output of `aits-gw` by
 ```text
 Usage: aits-gw COMMAND
 
-Record events for agents and scripts (shadow mode: nothing is triggered or delivered).
+Record events for agents and scripts, route them and queue them for consumers to claim; aits-gw runs nothing.
 
 Commands:
-  event   Put events.
-  inbox   Compare a file inbox with its events.
-  route   Compare the routes of inbox events with where their files went.
-  serve   Record spooled events in the database until stopped.
-  status  Show whether serve is running and what is spooled and recorded.
-  help    Show help for aits-gw or one of its commands.
+  event    Put events.
+  inbox    Compare a file inbox with its events.
+  route    Compare the routes of inbox events with where their files went.
+  serve    Record spooled events in the database until stopped.
+  status   Show whether serve is running and what is spooled and recorded.
+  wait     Claim the oldest queued delivery of a route, waiting until there is one.
+  ack      Mark a delivery handled.
+  release  Put a claimed delivery back in its queue.
+  queue    Show the open deliveries of each route.
+  help     Show help for aits-gw or one of its commands.
 
 Run 'aits-gw COMMAND --help' for details.
 
@@ -176,7 +180,7 @@ The routes file (JSON; unknown fields are invalid):
   {"version":1,
    "rules":[{"route":R, "inbox":DIR, "kind":[K...], "field":[F...],
              "glob":[G...], "group":NAME}...],
-   "ambiguous":R}
+   "ambiguous":R, "done_dir":NAME}
   Rules are tried in order and the first that matches gives the route.
   Every condition a rule gives must hold; a rule with none matches all.
   inbox   the absolute --inbox DIR the file was first seen in
@@ -188,7 +192,11 @@ The routes file (JSON; unknown fields are invalid):
   group   when the first matching rule has a group, every rule of the group
           is tried; if they give more than one route, the event goes to
           "ambiguous" and the routes are listed
-  R and NAME are lowercase letters, digits, '.', '_' and '-'.
+  requires  {KEY:TEXT}: "aits-gw ack" of an event this rule routes needs
+          --evidence KEY=VALUE with VALUE containing TEXT, for each KEY
+  done_dir  the subdirectory of an inbox where its consumer files what it
+          handled; serve --routes acks the delivery of a file found there
+  R, NAME and KEY are lowercase letters, digits, '.', '_' and '-'.
 
 Where a file went (actual) is the route of the inbox rule (a rule with only
 "inbox") of the DIR holding it: the DIR it was first seen in while the file
@@ -270,9 +278,12 @@ file) is reported once on stderr and skipped.
 
 With --routes FILE, each poll also records the route of every inbox.file
 event that has none, as FILE's rules give it (see "aits-gw route check
---help" for the file). Nothing is queued or delivered: the route is only
-recorded, in gw.db, for route check and for later stages. A route once
-recorded is kept when FILE changes. serve reads FILE again when its mtime or
+--help" for the file), and queues the event as one delivery to that route,
+for a consumer to claim with "aits-gw wait" (#186). serve also acks each
+open delivery whose file the inbox's consumer filed under FILE's done_dir
+(done), moved to another --inbox (moved; that copy is a delivery of its
+own) or removed (gone). Nothing is run, and no inbox is changed. A route
+once recorded is kept when FILE changes. serve reads FILE again when its mtime or
 size changes; a FILE it cannot use at start is invalid_input, and later
 keeps the rules read before, reported once on stderr.
 
@@ -320,6 +331,143 @@ Without --json, one "name: value" line per field.
 Exit codes:
   0  Printed.
   1  The spool or database could not be read.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
+```
+
+## aits-gw wait
+
+```text
+Usage: aits-gw wait [flags]
+
+Claim the oldest queued delivery of a route, waiting until there is one.
+
+Flags:
+  --json              Print the result, or the error, as JSON on stdout.
+  --lease DURATION    Claim it for DURATION. (default 30m0s)
+  --route ROUTE       Claim deliveries of ROUTE; required.
+  --timeout DURATION  Give up after DURATION; 0 waits until stopped. (default 0s)
+
+wait takes the oldest delivery of --route that is queued, or claimed with
+a lease that ran out, claims it for --lease and prints it with its event,
+then exits; run it again for the next. Each inbox.file event that serve
+--routes routes is one delivery (stage 1, #186). Nothing else is delivered:
+aits-gw does not run anything or change any inbox.
+
+A claimed delivery is the caller's until its lease runs out: "aits-gw ack"
+when it is handled, "aits-gw release" to put it back at once. A delivery
+whose file the inbox's consumer files under the routes file's done_dir,
+moves to another inbox or removes is acked by serve (done, moved, gone), so
+a consumer that still handles the files itself and one that uses wait can
+share an inbox.
+
+wait reads gw.db; it does not need serve, but without serve nothing new is
+queued.
+
+Output (--json): {"status":"delivered", the fields of DELIVERY,
+"event":{"id","kind","source_id","payload","put_at"},"waited_s":N}, where
+DELIVERY is:
+  {"delivery":"d-…","route":R,"state":"queued|claimed|acked",
+   "queued_at":T,"lease_until":T,"claims":N,"released":"T REASON",
+   "requires":{KEY:TEXT},"acked_at":T,"acked_how":"ack|done|moved|gone",
+   "source_id":…}
+  T is a UTC time, 2006-01-02T15:04:05.000000000Z. claims counts the times
+  it was claimed; released is the last release, if any.
+On --timeout: {"status":"timeout"}. Stopped by a signal: {"status":"stopped"}.
+Without --json: the delivery's fields, one "name: value" line each, then the
+event's payload.
+
+Exit codes:
+  0  Delivered, timed out or stopped.
+  1  The database could not be read.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
+```
+
+## aits-gw ack
+
+```text
+Usage: aits-gw ack [flags] DELIVERY
+
+Mark a delivery handled.
+
+Flags:
+  --evidence KEY=VALUE  Evidence KEY=VALUE of the handling, such as a link. Repeatable.
+  --json                Print the result, or the error, as JSON on stdout.
+
+ack marks DELIVERY, queued or claimed, handled. When the rule that routed it
+requires evidence, each required KEY must be given with --evidence
+KEY=VALUE, VALUE containing the text the rule names (such as a link's host).
+It does not change the inbox: a consumer that files handled files still
+does so.
+
+Output (--json): {"status":"acked", the fields of DELIVERY as wait prints
+it, without event}.
+
+Exit codes:
+  0  Acked.
+  1  No such delivery, already acked, or the database failed.
+  2  Usage error, invalid input, or evidence missing.
+
+Errors: unknown_flag, invalid_input, missing_evidence (exit 2); not_found,
+not_open, schema_too_new, store (exit 1).
+```
+
+## aits-gw release
+
+```text
+Usage: aits-gw release [flags] DELIVERY
+
+Put a claimed delivery back in its queue.
+
+Flags:
+  --json           Print the result, or the error, as JSON on stdout.
+  --reason string  Why, noted on the delivery.
+
+release puts claimed DELIVERY back in its route's queue at once, in its old
+place, noting --reason, for the next wait to claim.
+
+Output (--json): {"status":"released", the fields of DELIVERY as wait
+prints it, without event}.
+
+Exit codes:
+  0  Released.
+  1  No such delivery, not claimed, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); not_found, not_claimed,
+schema_too_new, store (exit 1).
+```
+
+## aits-gw queue
+
+```text
+Usage: aits-gw queue [flags]
+
+Show the open deliveries of each route.
+
+Flags:
+  --json         Print the result, or the error, as JSON on stdout.
+  --route ROUTE  Only ROUTE, listing its deliveries.
+
+queue counts the deliveries of each route that are not acked, and with
+--route also lists them, oldest first. A claim whose lease ran out waits
+again: it counts as lease_expired, and its queued_at is in the oldest wait.
+
+Output (--json):
+  {"status":"ok","routes":[{"route":R,"queued":N,"claimed":N,
+   "lease_expired":N,"oldest_queued_at":T,"oldest_wait_s":N}...],
+   "deliveries":[DELIVERY...]}
+  deliveries  only with --route; DELIVERY as wait prints it, without event
+Routes with no open delivery are not listed, except --route.
+Without --json, one line per route, then each delivery's id, state and
+source id.
+
+Exit codes:
+  0  Printed.
+  1  The database could not be read.
   2  Usage error or invalid input.
 
 Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).

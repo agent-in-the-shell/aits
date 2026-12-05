@@ -1,6 +1,7 @@
 // Package gw is aits-gw, the event gateway that P15(4) allows as a second
-// binary (#163). Nothing aits builds imports it (P1). Stage 0 is shadow mode
-// (#165): it records events and triggers or delivers nothing.
+// binary (#163). Nothing aits builds imports it (P1). Stage 0 (#165) only
+// records events; stage 1 routes inbox events and queues them for
+// consumers to claim (#184, #186). It never runs anything.
 //
 // Events reach it through a spool directory, $AITS_HOME/gw/spool: "event put"
 // writes one file there and needs no running server (P10); "serve" moves the

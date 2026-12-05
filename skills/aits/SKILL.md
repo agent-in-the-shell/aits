@@ -574,6 +574,16 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   its file went: `matched`, `mismatched` (`routed` and `actual`),
   `unrouted`, and `unknown` (file gone; not a mismatch). Run it before
   anything depends on the routes.
+- Each routed event is one delivery queued for its route. A consumer takes
+  the next with `aits-gw wait --route R [--timeout D] [--lease 30m] --json`:
+  status `delivered` with `"delivery":"d-…"` and the `event` (or `timeout`,
+  `stopped`). The delivery is claimed for the lease; when handled, run
+  `aits-gw ack DELIVERY [--evidence KEY=VALUE]` (status `acked`; a route
+  rule may require evidence, else `missing_evidence`), or `aits-gw release
+  DELIVERY --reason TEXT` (status `released`) to put it back. A lease
+  that runs out puts it back too. `aits-gw queue [--route R] --json` shows
+  what waits and for how long. serve acks a delivery itself when the inbox's
+  consumer files, moves or removes its file, so do not ack those.
 
 Each command's `--help` lists its error codes and exit codes.
 
