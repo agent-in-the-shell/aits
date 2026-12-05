@@ -35,6 +35,24 @@ var migrations = []string{
 		ambiguous TEXT NOT NULL DEFAULT '',
 		routed_at TEXT NOT NULL
 	) STRICT`,
+	// 3: one delivery per routed inbox.file event (#186): queued until a
+	// consumer claims it (aits-gw wait) for a lease and acks it, or serve
+	// sees its file handled (done), moved to another inbox (moved) or gone.
+	`CREATE TABLE deliveries (
+		id          TEXT PRIMARY KEY,
+		event_id    TEXT NOT NULL UNIQUE REFERENCES events (id),
+		route       TEXT NOT NULL,
+		state       TEXT NOT NULL CHECK (state IN ('queued', 'claimed', 'acked')),
+		requires    TEXT NOT NULL DEFAULT '{}',
+		queued_at   TEXT NOT NULL,
+		claimed_at  TEXT NOT NULL DEFAULT '',
+		lease_until TEXT NOT NULL DEFAULT '',
+		claims      INTEGER NOT NULL DEFAULT 0,
+		released    TEXT NOT NULL DEFAULT '',
+		acked_at    TEXT NOT NULL DEFAULT '',
+		acked_how   TEXT NOT NULL DEFAULT '',
+		evidence    TEXT NOT NULL DEFAULT '{}'
+	) STRICT`,
 }
 
 // openDB opens dir/gw.db, creating it 0600 (P7), and migrates it to the

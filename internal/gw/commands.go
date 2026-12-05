@@ -14,11 +14,11 @@ import (
 // Root returns the aits-gw command tree. It shares the aits grammar (P4) and
 // output rules (P5) through package cli.
 func Root() *cli.Command {
-	return cli.NewRoot("aits-gw", "Record events for agents and scripts (shadow mode: nothing is triggered or delivered).",
+	return cli.NewRoot("aits-gw", "Record events for agents and scripts, route them and queue them for consumers to claim; aits-gw runs nothing.",
 		&cli.Command{Name: "event", Summary: "Put events.", Children: []*cli.Command{eventPut()}},
 		&cli.Command{Name: "inbox", Summary: "Compare a file inbox with its events.", Children: []*cli.Command{inboxCheck()}},
 		&cli.Command{Name: "route", Summary: "Compare the routes of inbox events with where their files went.", Children: []*cli.Command{routeCheckCommand()}},
-		serveCommand(), statusCommand())
+		serveCommand(), statusCommand(), waitCommand(), ackCommand(), releaseCommand(), queueCommand())
 }
 
 // storeError reports a failure to reach the gateway's files.
@@ -137,9 +137,12 @@ file) is reported once on stderr and skipped.
 
 With --routes FILE, each poll also records the route of every inbox.file
 event that has none, as FILE's rules give it (see "aits-gw route check
---help" for the file). Nothing is queued or delivered: the route is only
-recorded, in gw.db, for route check and for later stages. A route once
-recorded is kept when FILE changes. serve reads FILE again when its mtime or
+--help" for the file), and queues the event as one delivery to that route,
+for a consumer to claim with "aits-gw wait" (#186). serve also acks each
+open delivery whose file the inbox's consumer filed under FILE's done_dir
+(done), moved to another --inbox (moved; that copy is a delivery of its
+own) or removed (gone). Nothing is run, and no inbox is changed. A route
+once recorded is kept when FILE changes. serve reads FILE again when its mtime or
 size changes; a FILE it cannot use at start is invalid_input, and later
 keeps the rules read before, reported once on stderr.
 
@@ -396,7 +399,7 @@ The routes file (JSON; unknown fields are invalid):
   {"version":1,
    "rules":[{"route":R, "inbox":DIR, "kind":[K...], "field":[F...],
              "glob":[G...], "group":NAME}...],
-   "ambiguous":R}
+   "ambiguous":R, "done_dir":NAME}
   Rules are tried in order and the first that matches gives the route.
   Every condition a rule gives must hold; a rule with none matches all.
   inbox   the absolute --inbox DIR the file was first seen in
@@ -408,7 +411,11 @@ The routes file (JSON; unknown fields are invalid):
   group   when the first matching rule has a group, every rule of the group
           is tried; if they give more than one route, the event goes to
           "ambiguous" and the routes are listed
-  R and NAME are lowercase letters, digits, '.', '_' and '-'.
+  requires  {KEY:TEXT}: "aits-gw ack" of an event this rule routes needs
+          --evidence KEY=VALUE with VALUE containing TEXT, for each KEY
+  done_dir  the subdirectory of an inbox where its consumer files what it
+          handled; serve --routes acks the delivery of a file found there
+  R, NAME and KEY are lowercase letters, digits, '.', '_' and '-'.
 
 Where a file went (actual) is the route of the inbox rule (a rule with only
 "inbox") of the DIR holding it: the DIR it was first seen in while the file
