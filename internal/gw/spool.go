@@ -140,7 +140,7 @@ func serve(ctx context.Context, p paths, inboxDirs []string, stderr io.Writer) (
 	defer db.Close()
 	var in *inbox
 	if len(inboxDirs) > 0 {
-		if in, err = openInbox(ctx, db, inboxDirs); err != nil {
+		if in, err = openInbox(ctx, db, p.dir, inboxDirs, stderr); err != nil {
 			return 0, stopped(ctx, err)
 		}
 	}

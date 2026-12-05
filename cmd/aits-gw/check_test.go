@@ -63,16 +63,16 @@ func TestInboxCheck(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "d.json"), []byte("d"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.db().Exec("UPDATE events SET seen = 2 WHERE source_id = 'f.json'"); err != nil {
+	if _, err := h.db().Exec("UPDATE events SET seen = 2 WHERE source_id = ?", id(t, dir, "f.json")); err != nil {
 		t.Fatal(err)
 	}
 
 	before := snapshot(t, dir)
 	want := checkResult{
 		Status: "mismatch", Files: 6, Events: 4, Matched: 0, Pending: 1, Skipped: 1,
-		Missed:     []string{"c.json"},
-		Extra:      []checkEntry{{"a.json", "changed"}, {"b.json", "no_file"}},
-		Duplicates: []checkEntry{{"e.json", "files"}, {"f.json", "seen"}},
+		Missed:     []string{id(t, dir, "c.json")},
+		Extra:      []checkEntry{{id(t, dir, "a.json"), "changed"}, {id(t, dir, "b.json"), "no_file"}},
+		Duplicates: []checkEntry{{id(t, dir, "e.json"), "files"}, {id(t, dir, "f.json"), "seen"}},
 	}
 	if got := h.check(dir); !reflect.DeepEqual(got, want) {
 		t.Errorf("check = %+v\nwant  %+v", got, want)
@@ -82,7 +82,8 @@ func TestInboxCheck(t *testing.T) {
 	}
 
 	out := h.run("inbox", "check", "--inbox", dir)
-	for _, line := range []string{"status: mismatch\n", "missed: 1\n  c.json\n", "extra: 2\n  a.json  changed\n  b.json  no_file\n", "duplicates: 2\n"} {
+	for _, line := range []string{"status: mismatch\n", "missed: 1\n  " + id(t, dir, "c.json") + "\n",
+		"extra: 2\n  " + id(t, dir, "a.json") + "  changed\n  " + id(t, dir, "b.json") + "  no_file\n", "duplicates: 2\n"} {
 		if !strings.Contains(out.stdout, line) {
 			t.Errorf("text output lacks %q: %q", line, out.stdout)
 		}
