@@ -584,6 +584,26 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   that runs out puts it back too. `aits-gw queue [--route R] --json` shows
   what waits and for how long. serve acks a delivery itself when the inbox's
   consumer files, moves or removes its file, so do not ack those.
+- Decisions that wait for the user live in gw, not only in a conversation
+  or a status file. Raise one with `aits-gw decision open --owner ROUTE
+  --raised-by NAME --question TEXT [--key KEY] [--option ID=LABEL...
+  --recommend ID] --why TEXT [--link LABEL=URL] [--due 24h] [--expires 7d]
+  [--executor ROUTE] [--supersedes ID] --json`: status `opened`, or
+  `updated` when (owner, key) is already open (dedup). `--why` is required.
+- Record the user's answer only when the user gave it:
+  `aits-gw decision answer DEC --option ID [--text TEXT] [--by user]
+  [--via chat] --json`
+  (status `answered`). The answer is queued to the executor as a
+  `decision.answered` event that `aits-gw wait --route EXECUTOR` delivers.
+  Never answer from a recommendation.
+- The executor reports `aits-gw decision executed DEC --by NAME [--result
+  URL]` (status `executed`); a decision no longer needed is
+  `aits-gw decision withdraw DEC --by NAME --reason TEXT` (status
+  `withdrawn`). serve
+  expires open ones past `--expires` and queues `decision.expired`.
+- `aits-gw decision list [--status open|answered|withdrawn|expired|all]
+  [--owner ROUTE] [--due] --json` lists them (`--due`: open and past due, to
+  remind the user); `aits-gw decision show DEC --json` adds the history.
 
 Each command's `--help` lists its error codes and exit codes.
 

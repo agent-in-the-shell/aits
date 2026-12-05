@@ -164,6 +164,9 @@ func serve(ctx context.Context, p paths, inboxDirs []string, routesPath string, 
 				return total, err
 			}
 		}
+		if _, err := expireDecisions(ctx, db, time.Now()); err != nil && ctx.Err() == nil {
+			return total, err
+		}
 		if routes != nil {
 			routes.refresh(stderr)
 			if routes.routes != nil {

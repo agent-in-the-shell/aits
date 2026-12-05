@@ -18,7 +18,7 @@ func Root() *cli.Command {
 		&cli.Command{Name: "event", Summary: "Put events.", Children: []*cli.Command{eventPut()}},
 		&cli.Command{Name: "inbox", Summary: "Compare a file inbox with its events.", Children: []*cli.Command{inboxCheck()}},
 		&cli.Command{Name: "route", Summary: "Compare the routes of inbox events with where their files went.", Children: []*cli.Command{routeCheckCommand()}},
-		serveCommand(), statusCommand(), waitCommand(), ackCommand(), releaseCommand(), queueCommand())
+		serveCommand(), statusCommand(), waitCommand(), ackCommand(), releaseCommand(), queueCommand(), decisionGroup())
 }
 
 // storeError reports a failure to reach the gateway's files.
