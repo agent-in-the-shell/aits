@@ -13,6 +13,7 @@ Record events for agents and scripts (shadow mode: nothing is triggered or deliv
 Commands:
   event   Put events.
   inbox   Compare a file inbox with its events.
+  route   Compare the routes of inbox events with where their files went.
   serve   Record spooled events in the database until stopped.
   status  Show whether serve is running and what is spooled and recorded.
   help    Show help for aits-gw or one of its commands.
@@ -135,6 +136,88 @@ Errors: unknown_flag, invalid_input (exit 2); inbox, schema_too_new, store
 (exit 1).
 ```
 
+## aits-gw route
+
+```text
+Usage: aits-gw route COMMAND
+
+Compare the routes of inbox events with where their files went.
+
+Commands:
+  check  Route inbox events with a routes file and compare with where their files went.
+
+Run 'aits-gw route COMMAND --help' for details.
+
+Errors: unknown_command, unknown_flag (exit 2).
+```
+
+## aits-gw route check
+
+```text
+Usage: aits-gw route check [flags]
+
+Route inbox events with a routes file and compare with where their files went.
+
+Flags:
+  --inbox DIR       An inbox DIR, as serve --inbox; at least one is required. Repeatable.
+  --json            Print the result, or the error, as JSON on stdout.
+  --routes FILE     The routes FILE; required.
+  --since DURATION  Only events put in the last DURATION, e.g. 168h; 0 is all. (default 0s)
+
+check routes every inbox.file event with the rules of FILE, as serve
+--routes would, and compares each route with where the event's file is now
+under the DIRs. It is the shadow comparison of stage 1 (#184): before
+anything is delivered by route, the routes must agree with what the
+programs that own the inboxes did. It reads FILE, the DIRs and gw.db and
+writes nothing; the routes serve recorded are not used, so a new FILE can be
+tried on past events.
+
+The routes file (JSON; unknown fields are invalid):
+  {"version":1,
+   "rules":[{"route":R, "inbox":DIR, "kind":[K...], "field":[F...],
+             "glob":[G...], "group":NAME}...],
+   "ambiguous":R}
+  Rules are tried in order and the first that matches gives the route.
+  Every condition a rule gives must hold; a rule with none matches all.
+  inbox   the absolute --inbox DIR the file was first seen in
+  kind    the "kind" string of the file's JSON object is one of these
+  field   with glob: the first of these strings in the file's JSON object
+          that is not empty matches a glob ('*' any run of characters, '?'
+          one; [, ] and \ are not allowed); none, or only empty ones, does
+          not match
+  group   when the first matching rule has a group, every rule of the group
+          is tried; if they give more than one route, the event goes to
+          "ambiguous" and the routes are listed
+  R and NAME are lowercase letters, digits, '.', '_' and '-'.
+
+Where a file went (actual) is the route of the inbox rule (a rule with only
+"inbox") of the DIR holding it: the DIR it was first seen in while the file
+is still there (one message sent to several DIRs stays in each), else a DIR
+holding a file of its name, size and content, which a program moved there.
+
+Output (--json):
+  {"status":"ok|mismatch","events":N,"matched":N,
+   "mismatched":[{"source_id":…,"routed":R,"rule":N,"ambiguous":[R...],
+                  "actual":R}...],
+   "unrouted":[SOURCE_ID...],"unknown":[SOURCE_ID...]}
+  events      inbox.file events put at or after --since (all without it)
+  matched     events routed where their file is
+  mismatched  events routed elsewhere; rule is the 1-based rule that matched
+  unrouted    events no rule matched
+  unknown     events whose file is under no DIR, or under a DIR no inbox
+              rule names: listed, not a mismatch
+status is mismatch when mismatched or unrouted is not empty; both exit 0.
+Without --json, one "name: value" line per count, each list entry indented.
+
+Exit codes:
+  0  Compared (status ok or mismatch).
+  1  A DIR or the database could not be read.
+  2  Usage error, or FILE is not a routes file.
+
+Errors: unknown_flag, invalid_input (exit 2); inbox, schema_too_new, store
+(exit 1).
+```
+
 ## aits-gw serve
 
 ```text
@@ -143,8 +226,9 @@ Usage: aits-gw serve [flags]
 Record spooled events in the database until stopped.
 
 Flags:
-  --inbox DIR  Also copy the files under DIR, read-only, into inbox.file events. Repeatable.
-  --json       Print the result, or the error, as JSON on stdout.
+  --inbox DIR    Also copy the files under DIR, read-only, into inbox.file events. Repeatable.
+  --json         Print the result, or the error, as JSON on stdout.
+  --routes FILE  Also record the route of each inbox.file event from the routes FILE.
 
 serve runs in the foreground and never detaches; run it under a supervisor
 such as launchd or systemd. It reads the spool every 0.5s, records each event
@@ -183,6 +267,14 @@ serve only reads each DIR: it never creates, moves, rewrites, removes or
 changes the mode of anything there. Each name is copied once; a restart does
 not copy recorded names again. A file that cannot be copied (a symlink, an unreadable
 file) is reported once on stderr and skipped.
+
+With --routes FILE, each poll also records the route of every inbox.file
+event that has none, as FILE's rules give it (see "aits-gw route check
+--help" for the file). Nothing is queued or delivered: the route is only
+recorded, in gw.db, for route check and for later stages. A route once
+recorded is kept when FILE changes. serve reads FILE again when its mtime or
+size changes; a FILE it cannot use at start is invalid_input, and later
+keeps the rules read before, reported once on stderr.
 
 SIGTERM, SIGINT or SIGHUP stops it after the event in hand, also while it
 is still starting.

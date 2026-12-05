@@ -565,6 +565,15 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   names under `missed` (a file with no event), `extra` (an event with no file,
   or a changed one) and `duplicates`. Files younger than 10s are `pending`,
   not missed. Both statuses exit 0; read `status`.
+- `aits-gw serve --routes FILE` also records which route each `inbox.file`
+  event goes to, from the rules of a routes file another program writes
+  (`aits-gw route check --help` documents it). Nothing is queued or
+  delivered yet: the route is only recorded.
+- `aits-gw route check --routes FILE --inbox DIR... [--since 168h] --json`
+  routes the recorded events with FILE and compares each route with where
+  its file went: `matched`, `mismatched` (`routed` and `actual`),
+  `unrouted`, and `unknown` (file gone; not a mismatch). Run it before
+  anything depends on the routes.
 
 Each command's `--help` lists its error codes and exit codes.
 

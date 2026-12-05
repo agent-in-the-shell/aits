@@ -127,7 +127,7 @@ var errServing = errors.New("another aits-gw serve is running")
 // any (see inboxDirs), every pollEvery until ctx ends; it returns how
 // many events it recorded. The lock is a flock the kernel releases when serve
 // exits, so a crash leaves nothing to repair (P10).
-func serve(ctx context.Context, p paths, inboxDirs []string, stderr io.Writer) (int, error) {
+func serve(ctx context.Context, p paths, inboxDirs []string, routesPath string, stderr io.Writer) (int, error) {
 	unlock, err := lock(ctx, p)
 	if err != nil || unlock == nil {
 		return 0, err
@@ -144,6 +144,10 @@ func serve(ctx context.Context, p paths, inboxDirs []string, stderr io.Writer) (
 			return 0, stopped(ctx, err)
 		}
 	}
+	var routes *routesFile
+	if routesPath != "" {
+		routes = &routesFile{path: routesPath}
+	}
 	total := 0
 	tick := time.NewTicker(pollEvery)
 	defer tick.Stop()
@@ -158,6 +162,14 @@ func serve(ctx context.Context, p paths, inboxDirs []string, stderr io.Writer) (
 			total += n
 			if err != nil && ctx.Err() == nil {
 				return total, err
+			}
+		}
+		if routes != nil {
+			routes.refresh(stderr)
+			if routes.routes != nil {
+				if _, err := recordRoutes(ctx, db, routes.routes, time.Now()); err != nil && ctx.Err() == nil {
+					return total, err
+				}
 			}
 		}
 		select {

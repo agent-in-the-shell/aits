@@ -26,6 +26,15 @@ var migrations = []string{
 		seen        INTEGER NOT NULL DEFAULT 1,
 		UNIQUE (kind, source_id)
 	) STRICT`,
+	// 2: the route serve --routes gave each inbox.file event (#184); rule
+	// is the 1-based rule that matched, 0 if none did.
+	`CREATE TABLE event_routes (
+		event_id  TEXT PRIMARY KEY REFERENCES events (id),
+		route     TEXT NOT NULL,
+		rule      INTEGER NOT NULL,
+		ambiguous TEXT NOT NULL DEFAULT '',
+		routed_at TEXT NOT NULL
+	) STRICT`,
 }
 
 // openDB opens dir/gw.db, creating it 0600 (P7), and migrates it to the
