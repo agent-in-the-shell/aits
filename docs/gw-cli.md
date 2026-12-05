@@ -77,7 +77,7 @@ Usage: aits-gw inbox COMMAND
 Compare a file inbox with its events.
 
 Commands:
-  check  Compare the files under an inbox with the events serve --inbox recorded.
+  check  Compare the files under inboxes with the events serve --inbox recorded.
 
 Run 'aits-gw inbox COMMAND --help' for details.
 
@@ -89,23 +89,25 @@ Errors: unknown_command, unknown_flag (exit 2).
 ```text
 Usage: aits-gw inbox check [flags]
 
-Compare the files under an inbox with the events serve --inbox recorded.
+Compare the files under inboxes with the events serve --inbox recorded.
 
 Flags:
-  --inbox DIR  The inbox DIR that serve --inbox copies; required.
+  --inbox DIR  An inbox DIR that serve --inbox copies; at least one is required. Repeatable.
   --json       Print the result, or the error, as JSON on stdout.
 
-check walks DIR as serve --inbox does (regular files whose name does not
-start with ".", outside dot-named directories) and matches each file name with
-the inbox.file event of that source id in $AITS_HOME/gw/gw.db. It only reads
-DIR, works whether or not serve is running, and creates an empty database if
-there is none.
+check walks each DIR as serve --inbox does (regular files whose name does
+not start with ".", outside dot-named directories) and matches each file name
+with the inbox.file event of that source id in $AITS_HOME/gw/gw.db. Give it
+the same --inbox list as serve: a file moved from one DIR into another is
+then still matched, and a recorded name found under no DIR is extra. It only
+reads each DIR, works whether or not serve is running, and creates an empty
+database if there is none.
 
 Output (--json):
   {"status":"ok|mismatch","files":N,"events":N,"matched":N,"pending":N,
    "skipped":N,"missed":[NAME...],"extra":[{"name":…,"reason":…}...],
    "duplicates":[{"name":…,"reason":…}...]}
-  files       files under DIR that serve --inbox would copy
+  files       files under the DIRs that serve --inbox would copy
   events      inbox.file events recorded
   matched     names with one file and one event whose size, and content
               when copied, equal the file's
@@ -116,7 +118,7 @@ Output (--json):
   extra       events with no file (reason no_file), or whose file's size or
               content differs (changed)
   duplicates  an event put more than once (reason seen), or one name on more
-              than one file under DIR (files)
+              than one file under the DIRs (files)
 status is ok when missed, extra and duplicates are empty, else mismatch;
 both exit 0. Lists are sorted by name. Without --json, one "name: value"
 line per count, then each list entry indented under its name.
@@ -138,7 +140,7 @@ Usage: aits-gw serve [flags]
 Record spooled events in the database until stopped.
 
 Flags:
-  --inbox DIR  Also copy the files under DIR, read-only, into inbox.file events.
+  --inbox DIR  Also copy the files under DIR, read-only, into inbox.file events. Repeatable.
   --json       Print the result, or the error, as JSON on stdout.
 
 serve runs in the foreground and never detaches; run it under a supervisor
@@ -157,13 +159,18 @@ with "." into an event, once its mtime is 2s old:
   kind       inbox.file
   source_id  the file's name, so a file the other program moves into a
              subdirectory (such as done/) stays one event
-  payload    name; dir, the subdirectory it was first seen in ("." for DIR);
-             size; content, the bytes if valid UTF-8 and at most 32 KiB,
-             else content_omitted: too_large or not_utf8
+  payload    name; inbox, the absolute DIR it was first seen in; dir, the
+             subdirectory of that DIR ("." for DIR itself); size; content,
+             the bytes if valid UTF-8 and at most 32 KiB, else
+             content_omitted: too_large or not_utf8
   put_at     the file's mtime
-serve only reads DIR: it never creates, moves, rewrites, removes or changes
-the mode of anything there. Each name is copied once; a restart does not copy
-recorded names again. A file that cannot be copied (a symlink, an unreadable
+--inbox may be given more than once, for several programs' inboxes. A name
+is one event across all of them, so a file one program moves into another's
+inbox under the same name is recorded once, where it was first seen. A DIR
+given twice, or inside another DIR, is invalid_input.
+serve only reads each DIR: it never creates, moves, rewrites, removes or
+changes the mode of anything there. Each name is copied once; a restart does
+not copy recorded names again. A file that cannot be copied (a symlink, an unreadable
 file) is reported once on stderr and skipped.
 
 SIGTERM, SIGINT or SIGHUP stops it after the event in hand, also while it

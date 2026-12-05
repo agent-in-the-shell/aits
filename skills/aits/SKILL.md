@@ -549,7 +549,9 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   so a retry is safe.
 - `aits-gw serve` records the spool into SQLite. With `--inbox DIR` it also
   copies, read-only, each file under `DIR` (and its subdirectories) into an
-  `inbox.file` event named after the file. It runs in the foreground under
+  `inbox.file` event named after the file. `--inbox` repeats for several
+  programs' inboxes; a name is one event across all of them, so a file moved
+  from one inbox into another stays one event. It runs in the foreground under
   launchd (docs/gw-launchd.md) and stops on SIGTERM with
   `{"status":"stopped","ingested":N}`. Do not start it from an agent: the
   user's supervisor owns it, and a second one fails with `already_serving`.
@@ -557,7 +559,7 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   `events`, `duplicates`, `last_ingested_at` and `schema_version`, with
   `"status":"ok"`, whether or not serve runs.
 - `aits-gw inbox check --inbox DIR --json` compares the files under `DIR`
-  with their `inbox.file` events: `status` is `ok`, or `mismatch` with the
+  with their `inbox.file` events; give it the same `--inbox` list as serve: `status` is `ok`, or `mismatch` with the
   names under `missed` (a file with no event), `extra` (an event with no file,
   or a changed one) and `duplicates`. Files younger than 10s are `pending`,
   not missed. Both statuses exit 0; read `status`.

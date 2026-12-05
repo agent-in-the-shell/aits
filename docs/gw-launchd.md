@@ -7,7 +7,9 @@ keeps it running. On macOS that is a launchd agent.
 
 Save this as `~/Library/LaunchAgents/aits-gw.plist`, replacing the three
 `/ABSOLUTE/PATH/...` values: launchd does not expand `~` or `$HOME`. Drop the
-`--inbox` pair to record only events put with `aits-gw event put`.
+`--inbox` pair to record only events put with `aits-gw event put`; add one
+`--inbox` pair per inbox to watch several (for example each domain lead's
+inbox next to the main one).
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -58,7 +60,7 @@ the other one stops.
     # check: launchd's view, then serve's
     launchctl print gui/$(id -u)/aits-gw | grep -E 'state|pid|last exit'
     aits-gw status --json                     # "serving":true
-    aits-gw inbox check --inbox DIR --json    # with --inbox
+    aits-gw inbox check --inbox DIR --json    # with serve's --inbox list
 
     # after installing a new aits-gw binary at the same path
     launchctl kickstart -k gui/$(id -u)/aits-gw

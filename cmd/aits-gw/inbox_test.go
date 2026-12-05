@@ -152,13 +152,14 @@ func TestInboxReadOnly(t *testing.T) {
 		t.Errorf("link.json reported %d times, want once: %q", n, out.stderr)
 	}
 
+	in := realDir(t, dir)
 	want := map[string]map[string]string{
-		"a.json":     {"name": "a.json", "dir": ".", "size": "14", "content": `{"kind":"job"}`},
-		"b.json":     {"name": "b.json", "dir": "done", "size": "15", "content": `{"kind":"done"}`},
-		"big.json":   {"name": "big.json", "dir": ".", "size": "32769", "content_omitted": "too_large"},
-		"bin.json":   {"name": "bin.json", "dir": ".", "size": "2", "content_omitted": "not_utf8"},
-		"d.json":     {"name": "d.json", "dir": filepath.Join("nested", "x"), "size": "1", "content": "d"},
-		"fresh.json": {"name": "fresh.json", "dir": ".", "size": "3", "content": "new"},
+		"a.json":     {"name": "a.json", "inbox": in, "dir": ".", "size": "14", "content": `{"kind":"job"}`},
+		"b.json":     {"name": "b.json", "inbox": in, "dir": "done", "size": "15", "content": `{"kind":"done"}`},
+		"big.json":   {"name": "big.json", "inbox": in, "dir": ".", "size": "32769", "content_omitted": "too_large"},
+		"bin.json":   {"name": "bin.json", "inbox": in, "dir": ".", "size": "2", "content_omitted": "not_utf8"},
+		"d.json":     {"name": "d.json", "inbox": in, "dir": filepath.Join("nested", "x"), "size": "1", "content": "d"},
+		"fresh.json": {"name": "fresh.json", "inbox": in, "dir": ".", "size": "3", "content": "new"},
 	}
 	if got := h.inboxEvents(); !reflect.DeepEqual(got, want) {
 		t.Errorf("inbox events:\n got  %v\n want %v", got, want)
@@ -199,6 +200,59 @@ func TestInboxMoved(t *testing.T) {
 	}
 }
 
+// realDir is dir as serve records it: absolute, without symlinks.
+func realDir(t *testing.T, dir string) string {
+	t.Helper()
+	d, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// TestInboxMany checks several --inbox dirs (#180): each file is recorded
+// with the inbox it was seen in, and a file one program moves into another's
+// inbox under the same name stays one event, which check with both dirs
+// matches and check with only the first reports as extra.
+func TestInboxMany(t *testing.T) {
+	h := newHome(t)
+	main, lead := t.TempDir(), t.TempDir()
+	writeInbox(t, main, map[string]string{"a.json": "a"})
+	writeInbox(t, lead, map[string]string{"done/l.json": "l"})
+	s := h.serve("--inbox", main, "--inbox", lead)
+	h.until("both inboxes", func(st status) bool { return st.Events == 2 })
+	writeInbox(t, main, map[string]string{"f.json": "f"})
+	h.until("f.json", func(st status) bool { return st.Events == 3 })
+	// Forwarded: moved from the main inbox into the lead's, same name.
+	if err := os.Rename(filepath.Join(main, "f.json"), filepath.Join(lead, "f.json")); err != nil {
+		t.Fatal(err)
+	}
+	writeInbox(t, lead, map[string]string{"m.json": "m"})
+	st := h.until("m.json", func(st status) bool { return st.Events == 4 })
+	s.stop(t)
+	if st.Duplicates != 0 {
+		t.Errorf("status = %+v, want the forwarded file once", st)
+	}
+
+	ev := h.inboxEvents()
+	for name, want := range map[string]string{"a.json": main, "l.json": lead, "f.json": main, "m.json": lead} {
+		if got := ev[name]["inbox"]; got != realDir(t, want) {
+			t.Errorf("%s inbox = %q, want %q", name, got, realDir(t, want))
+		}
+	}
+	both := h.run("inbox", "check", "--inbox", main, "--inbox", lead, "--json")
+	var r checkResult
+	decode(t, both.stdout, &r)
+	clean := checkResult{Status: "ok", Files: 4, Events: 4, Matched: 4, Missed: []string{}, Extra: []checkEntry{}, Duplicates: []checkEntry{}}
+	if both.code != 0 || !reflect.DeepEqual(r, clean) {
+		t.Errorf("check with both inboxes: code=%d %+v, want %+v", both.code, r, clean)
+	}
+	r = h.check(main)
+	if r.Status != "mismatch" || len(r.Extra) != 3 {
+		t.Errorf("check with the main inbox only = %+v, want the lead's 3 names extra", r)
+	}
+}
+
 // TestInboxInvalid checks the --inbox failure cases of #167.
 func TestInboxInvalid(t *testing.T) {
 	dir := t.TempDir()
@@ -206,13 +260,19 @@ func TestInboxInvalid(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for name, arg := range map[string]string{
-		"missing":   "--inbox=" + filepath.Join(dir, "nope"),
-		"not a dir": "--inbox=" + file,
-		"empty":     "--inbox=",
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][]string{
+		"missing":   {"--inbox=" + filepath.Join(dir, "nope")},
+		"not a dir": {"--inbox=" + file},
+		"empty":     {"--inbox="},
+		"twice":     {"--inbox", dir, "--inbox", dir + "/."},
+		"nested":    {"--inbox", sub, "--inbox", dir},
 	} {
 		h := newHome(t)
-		wantError(t, name, h.run("serve", arg, "--json"), 2, "invalid_input")
+		wantError(t, name, h.run(append([]string{"serve", "--json"}, args...)...), 2, "invalid_input")
 		if h.status().Serving {
 			t.Errorf("%s: serve still running", name)
 		}

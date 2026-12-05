@@ -24,12 +24,15 @@ const (
 	settle     = 2 * time.Second // how old a file's mtime must be before it is copied
 )
 
-// inbox copies the files under a directory that another program owns into
-// events (#167). It only reads: nothing under dir is created, moved,
-// rewritten, removed or chmod'ed, so the program that consumes the directory
-// sees exactly what it would without aits-gw.
+// inbox copies the files under directories that other programs own into
+// events (#167). It only reads: nothing under its dirs is created, moved,
+// rewritten, removed or chmod'ed, so the programs that consume them see
+// exactly what they would without aits-gw.
+//
+// A name is one event across all dirs (#180): a file that one program moves
+// from its inbox into another's, under the same name, is not a second event.
 type inbox struct {
-	dir string
+	dirs []string // absolute, none inside another
 	// seen holds the names already recorded, reported or copied: each is read
 	// at most once per serve.
 	seen map[string]bool
@@ -41,9 +44,10 @@ type errInbox struct{ err error }
 
 func (e errInbox) Error() string { return "inbox: " + e.err.Error() }
 
-// openInbox returns the inbox at dir, knowing every name already recorded.
-func openInbox(ctx context.Context, db *sql.DB, dir string) (*inbox, error) {
-	in := &inbox{dir: dir, seen: map[string]bool{}}
+// openInbox returns the inbox at dirs (see inboxDirs), knowing every name
+// already recorded.
+func openInbox(ctx context.Context, db *sql.DB, dirs []string) (*inbox, error) {
+	in := &inbox{dirs: dirs, seen: map[string]bool{}}
 	rows, err := db.QueryContext(ctx, "SELECT source_id FROM events WHERE kind = ?", inboxKind)
 	if err != nil {
 		return nil, err
@@ -98,7 +102,17 @@ func uncopyable(d fs.DirEntry) string {
 // a file the consumer moved into a subdirectory is not a second event.
 func (in *inbox) scan(ctx context.Context, db *sql.DB, stderr io.Writer, now time.Time) (int, error) {
 	n := 0
-	err := walkInbox(in.dir, func(path string, d fs.DirEntry) error {
+	for _, dir := range in.dirs {
+		if err := in.scanDir(ctx, db, stderr, now, dir, &n); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+// scanDir is scan for one of the inbox's dirs, counting into n.
+func (in *inbox) scanDir(ctx context.Context, db *sql.DB, stderr io.Writer, now time.Time, dir string, n *int) error {
+	return walkInbox(dir, func(path string, d fs.DirEntry) error {
 		if ctx.Err() != nil {
 			return filepath.SkipAll
 		}
@@ -120,7 +134,7 @@ func (in *inbox) scan(ctx context.Context, db *sql.DB, stderr io.Writer, now tim
 		}
 		var e *Event
 		if err == nil {
-			e, err = in.event(path, name, now)
+			e, err = inboxEvent(dir, path, name, now)
 		}
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -132,14 +146,14 @@ func (in *inbox) scan(ctx context.Context, db *sql.DB, stderr io.Writer, now tim
 			return err
 		}
 		in.seen[name] = true
-		n++
+		*n++
 		return nil
 	})
-	return n, err
 }
 
-// event reads the regular file at path, named name, into an event.
-func (in *inbox) event(path, name string, now time.Time) (*Event, error) {
+// inboxEvent reads the regular file at path, named name, under the inbox
+// dir, into an event.
+func inboxEvent(dir, path, name string, now time.Time) (*Event, error) {
 	f, fi, err := store.OpenRegular(path, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, err
@@ -149,12 +163,12 @@ func (in *inbox) event(path, name string, now time.Time) (*Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir, _ := filepath.Rel(in.dir, filepath.Dir(path))
+	sub, _ := filepath.Rel(dir, filepath.Dir(path))
 	e := &Event{
 		ID:       newID(now),
 		Kind:     inboxKind,
 		SourceID: name,
-		Payload:  map[string]string{"name": name, "dir": dir, "size": strconv.FormatInt(fi.Size(), 10)},
+		Payload:  map[string]string{"name": name, "inbox": dir, "dir": sub, "size": strconv.FormatInt(fi.Size(), 10)},
 		PutAt:    fi.ModTime().UTC().Format(time.RFC3339Nano),
 	}
 	switch {
@@ -172,4 +186,42 @@ func (in *inbox) event(path, name string, now time.Time) (*Event, error) {
 		}
 	}
 	return e, nil
+}
+
+// errInboxDirs is an --inbox list serve and check refuse.
+type errInboxDirs struct{ msg string }
+
+func (e errInboxDirs) Error() string { return e.msg }
+
+// inboxDirs resolves each --inbox to an absolute path without symlinks and
+// refuses one that is not a directory, given twice, or inside another: its
+// files would be walked twice.
+func inboxDirs(given []string) ([]string, error) {
+	var dirs []string
+	for _, g := range given {
+		d, err := filepath.Abs(g)
+		if err == nil {
+			d, err = filepath.EvalSymlinks(d)
+		}
+		var fi os.FileInfo
+		if err == nil {
+			fi, err = os.Stat(d)
+		}
+		if err != nil || !fi.IsDir() {
+			return nil, errInboxDirs{fmt.Sprintf("--inbox %s is not a directory", g)}
+		}
+		for _, o := range dirs {
+			if within(d, o) || within(o, d) {
+				return nil, errInboxDirs{fmt.Sprintf("--inbox %s is the same as or inside another --inbox, or holds one", g)}
+			}
+		}
+		dirs = append(dirs, d)
+	}
+	return dirs, nil
+}
+
+// within reports whether path is dir or under it.
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

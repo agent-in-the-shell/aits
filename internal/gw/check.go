@@ -33,31 +33,36 @@ type checkResult struct {
 	Duplicates []checkEntry `json:"duplicates"`
 }
 
-// check compares the files under dir, walked as the adapter walks them, with
-// the inbox.file events in the database, by name. It only reads dir.
-func check(ctx context.Context, environ []string, dir string, now time.Time) (checkResult, error) {
+// inboxFile is a file found under one of the inbox dirs.
+type inboxFile struct{ dir, path string }
+
+// check compares the files under dirs (see inboxDirs), walked as the adapter
+// walks them, with the inbox.file events in the database, by name. It only
+// reads dirs.
+func check(ctx context.Context, environ []string, dirs []string, now time.Time) (checkResult, error) {
 	r := checkResult{Status: "ok", Missed: []string{}, Extra: []checkEntry{}, Duplicates: []checkEntry{}}
-	files := map[string][]string{} // name → paths
+	files := map[string][]inboxFile{} // name → files
 	young := map[string]bool{}
-	err := walkInbox(dir, func(path string, d fs.DirEntry) error {
-		if uncopyable(d) != "" {
-			r.Skipped++
+	for _, dir := range dirs {
+		if err := walkInbox(dir, func(path string, d fs.DirEntry) error {
+			if uncopyable(d) != "" {
+				r.Skipped++
+				return nil
+			}
+			fi, err := d.Info()
+			if errors.Is(err, fs.ErrNotExist) { // moved while we looked
+				return nil
+			}
+			if err != nil {
+				return errInbox{err}
+			}
+			r.Files++
+			files[d.Name()] = append(files[d.Name()], inboxFile{dir, path})
+			young[d.Name()] = young[d.Name()] || now.Sub(fi.ModTime()) < pendingAge
 			return nil
+		}); err != nil {
+			return r, err
 		}
-		fi, err := d.Info()
-		if errors.Is(err, fs.ErrNotExist) { // moved while we looked
-			return nil
-		}
-		if err != nil {
-			return errInbox{err}
-		}
-		r.Files++
-		files[d.Name()] = append(files[d.Name()], path)
-		young[d.Name()] = young[d.Name()] || now.Sub(fi.ModTime()) < pendingAge
-		return nil
-	})
-	if err != nil {
-		return r, err
 	}
 
 	p, err := resolve(environ)
@@ -76,7 +81,6 @@ func check(ctx context.Context, environ []string, dir string, now time.Time) (ch
 		return r, err
 	}
 	defer rows.Close()
-	in := &inbox{dir: dir}
 	for rows.Next() {
 		var name, payload string
 		var seen int
@@ -102,13 +106,15 @@ func check(ctx context.Context, environ []string, dir string, now time.Time) (ch
 				return r, err
 			}
 			// The file copied again now, compared with the copy recorded;
-			// dir is where it was seen, which may have changed.
-			e, err := in.event(paths[0], name, now)
+			// inbox and dir are where it was seen, which may have changed.
+			e, err := inboxEvent(paths[0].dir, paths[0].path, name, now)
 			if err != nil {
 				return r, errInbox{err}
 			}
-			delete(e.Payload, "dir")
-			delete(recorded, "dir")
+			for _, k := range []string{"inbox", "dir"} {
+				delete(e.Payload, k)
+				delete(recorded, k)
+			}
 			if !maps.Equal(e.Payload, recorded) {
 				r.Extra = append(r.Extra, checkEntry{name, "changed"})
 			}

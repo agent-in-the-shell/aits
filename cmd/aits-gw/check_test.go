@@ -100,6 +100,7 @@ func TestInboxCheckInvalid(t *testing.T) {
 		"not a dir": {"--inbox", file},
 		"missing":   {"--inbox", file + "-nope"},
 		"argument":  {"--inbox", filepath.Dir(file), "extra"},
+		"nested":    {"--inbox", filepath.Dir(file), "--inbox", filepath.Dir(filepath.Dir(file))},
 	} {
 		out := newHome(t).run(append([]string{"inbox", "check", "--json"}, args...)...)
 		wantError(t, name, out, 2, "invalid_input")

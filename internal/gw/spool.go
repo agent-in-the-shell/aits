@@ -123,11 +123,11 @@ func ingest(ctx context.Context, db *sql.DB, p paths, stderr io.Writer) (int, er
 // errServing means another serve holds the lock.
 var errServing = errors.New("another aits-gw serve is running")
 
-// serve holds the serve lock and ingests the spool, and the inbox at
-// inboxDir unless it is "", every pollEvery until ctx ends; it returns how
+// serve holds the serve lock and ingests the spool, and the inbox dirs if
+// any (see inboxDirs), every pollEvery until ctx ends; it returns how
 // many events it recorded. The lock is a flock the kernel releases when serve
 // exits, so a crash leaves nothing to repair (P10).
-func serve(ctx context.Context, p paths, inboxDir string, stderr io.Writer) (int, error) {
+func serve(ctx context.Context, p paths, inboxDirs []string, stderr io.Writer) (int, error) {
 	unlock, err := lock(ctx, p)
 	if err != nil || unlock == nil {
 		return 0, err
@@ -139,8 +139,8 @@ func serve(ctx context.Context, p paths, inboxDir string, stderr io.Writer) (int
 	}
 	defer db.Close()
 	var in *inbox
-	if inboxDir != "" {
-		if in, err = openInbox(ctx, db, inboxDir); err != nil {
+	if len(inboxDirs) > 0 {
+		if in, err = openInbox(ctx, db, inboxDirs); err != nil {
 			return 0, stopped(ctx, err)
 		}
 	}
