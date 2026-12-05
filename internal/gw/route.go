@@ -1,0 +1,383 @@
+package gw
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/agent-in-the-shell/aits/internal/store"
+)
+
+// Routes is a routes file (#184): which route each inbox.file event goes to.
+// aits-gw only reads it; the program that owns the routes writes it, so
+// aits-gw knows nothing of how they are kept (P15(4)). Stage 1 step 1 only
+// computes and records routes: nothing is queued or delivered.
+type Routes struct {
+	Version int `json:"version"`
+	// Rules are tried in order; the first that matches gives the route.
+	Rules []Rule `json:"rules"`
+	// Ambiguous is the route of an event that rules of one group send to
+	// more than one route.
+	Ambiguous string `json:"ambiguous"`
+}
+
+// Rule matches an inbox.file event. Every condition given must hold; a rule
+// with none matches every event.
+type Rule struct {
+	Route string `json:"route"`
+	// Inbox matches an event whose file was first seen in this --inbox DIR.
+	Inbox string `json:"inbox,omitempty"`
+	// Kind matches the "kind" string of the file's JSON object.
+	Kind []string `json:"kind,omitempty"`
+	// Field and Glob match the first of the file's Field strings that is not
+	// empty against the globs: '*' is any run of characters, '?' any one.
+	// No such field, or only empty ones, never matches.
+	Field []string `json:"field,omitempty"`
+	Glob  []string `json:"glob,omitempty"`
+	// Group: when the first matching rule has a group, every rule of that
+	// group is tried, and more than one route among them is ambiguous.
+	Group string `json:"group,omitempty"`
+
+	globs []*regexp.Regexp
+}
+
+// maxRoutes bounds the routes file.
+const maxRoutes = 1 << 20
+
+// errRoutes is a routes file that cannot be used.
+type errRoutes struct{ msg string }
+
+func (e errRoutes) Error() string { return e.msg }
+
+// loadRoutes reads and checks the routes file at path.
+func loadRoutes(path string) (*Routes, error) {
+	f, _, err := store.OpenRegular(path, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, errRoutes{fmt.Sprintf("routes file %s: %v", path, err)}
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxRoutes+1))
+	f.Close()
+	if err != nil {
+		return nil, errRoutes{fmt.Sprintf("routes file %s: %v", path, err)}
+	}
+	if len(b) > maxRoutes {
+		return nil, errRoutes{fmt.Sprintf("routes file %s is larger than %d bytes", path, maxRoutes)}
+	}
+	return parseRoutes(path, b)
+}
+
+func parseRoutes(path string, b []byte) (*Routes, error) {
+	bad := func(format string, a ...any) error {
+		return errRoutes{fmt.Sprintf("routes file %s: ", path) + fmt.Sprintf(format, a...)}
+	}
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.DisallowUnknownFields()
+	var r Routes
+	if err := dec.Decode(&r); err != nil {
+		return nil, bad("%v", err)
+	}
+	if r.Version != 1 {
+		return nil, bad("version is %d; this aits-gw reads version 1", r.Version)
+	}
+	if len(r.Rules) == 0 {
+		return nil, bad("has no rules")
+	}
+	if why := validName(r.Ambiguous); r.Ambiguous != "" && why != "" {
+		return nil, bad("ambiguous route %q %s", r.Ambiguous, why)
+	}
+	for i := range r.Rules {
+		rule := &r.Rules[i]
+		if why := validName(rule.Route); why != "" {
+			return nil, bad("rule %d: route %q %s", i+1, rule.Route, why)
+		}
+		if rule.Inbox != "" && !filepath.IsAbs(rule.Inbox) {
+			return nil, bad("rule %d: inbox %q is not absolute", i+1, rule.Inbox)
+		}
+		if (len(rule.Field) == 0) != (len(rule.Glob) == 0) {
+			return nil, bad("rule %d: field and glob go together", i+1)
+		}
+		for _, g := range rule.Glob {
+			if g == "" || strings.ContainsAny(g, `[]\`) {
+				return nil, bad("rule %d: glob %q: only '*' and '?' are special, and [, ] and \\ are not allowed", i+1, g)
+			}
+			re := "^" + strings.NewReplacer(`\*`, ".*", `\?`, ".").Replace(regexp.QuoteMeta(g)) + "$"
+			rule.globs = append(rule.globs, regexp.MustCompile("(?s)"+re))
+		}
+		if rule.Group != "" && r.Ambiguous == "" {
+			return nil, bad("rule %d has a group, so the file needs an ambiguous route", i+1)
+		}
+	}
+	return &r, nil
+}
+
+// routed is where an event goes: the route, the 1-based rule that gave it
+// (0: none matched), and the routes of an ambiguous group.
+type routed struct {
+	Route     string   `json:"route"`
+	Rule      int      `json:"rule"`
+	Ambiguous []string `json:"ambiguous,omitempty"`
+}
+
+// fileFields are the strings of the inbox file's JSON object; a file that is
+// not one has none.
+func fileFields(payload map[string]string) map[string]string {
+	var obj map[string]any
+	_ = json.Unmarshal([]byte(payload["content"]), &obj)
+	fields := map[string]string{}
+	for k, v := range obj {
+		if s, ok := v.(string); ok {
+			fields[k] = s
+		}
+	}
+	return fields
+}
+
+func (rule *Rule) match(inbox string, fields map[string]string) bool {
+	if rule.Inbox != "" && rule.Inbox != inbox {
+		return false
+	}
+	if len(rule.Kind) > 0 && !slices.Contains(rule.Kind, fields["kind"]) {
+		return false
+	}
+	if len(rule.Field) > 0 {
+		value := ""
+		for _, f := range rule.Field {
+			if value = fields[f]; value != "" {
+				break
+			}
+		}
+		if value == "" || !slices.ContainsFunc(rule.globs, func(re *regexp.Regexp) bool { return re.MatchString(value) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// route returns where the inbox.file event with this payload goes.
+func (r *Routes) route(payload map[string]string) routed {
+	fields := fileFields(payload)
+	for i := range r.Rules {
+		rule := &r.Rules[i]
+		if !rule.match(payload["inbox"], fields) {
+			continue
+		}
+		if rule.Group == "" {
+			return routed{Route: rule.Route, Rule: i + 1}
+		}
+		var to []string
+		for j := range r.Rules {
+			if o := &r.Rules[j]; o.Group == rule.Group && !slices.Contains(to, o.Route) && o.match(payload["inbox"], fields) {
+				to = append(to, o.Route)
+			}
+		}
+		if len(to) == 1 {
+			return routed{Route: rule.Route, Rule: i + 1}
+		}
+		slices.Sort(to)
+		return routed{Route: r.Ambiguous, Rule: i + 1, Ambiguous: to}
+	}
+	return routed{}
+}
+
+// routesFile is the routes file serve follows: loaded again when its mtime
+// or size changes; a file that cannot be used keeps the routes last loaded
+// and is reported once per change.
+type routesFile struct {
+	path     string
+	routes   *Routes
+	mtime    time.Time
+	size     int64
+	reported bool
+}
+
+func (f *routesFile) refresh(stderr io.Writer) {
+	fi, err := os.Stat(f.path)
+	if err == nil && f.routes != nil && fi.ModTime().Equal(f.mtime) && fi.Size() == f.size {
+		return
+	}
+	var r *Routes
+	if err == nil {
+		r, err = loadRoutes(f.path)
+	}
+	if err != nil {
+		if !f.reported {
+			fmt.Fprintf(stderr, "aits-gw: %v; keeping the routes loaded before\n", err)
+			f.reported = true
+		}
+		return
+	}
+	f.routes, f.mtime, f.size, f.reported = r, fi.ModTime(), fi.Size(), false
+}
+
+// recordRoutes records the route of every inbox.file event that has none,
+// and returns how many it recorded. Routes recorded stay as they were when
+// the rules change: each is where the event went then.
+func recordRoutes(ctx context.Context, db *sql.DB, r *Routes, now time.Time) (int, error) {
+	rows, err := db.QueryContext(ctx, `SELECT e.id, e.payload FROM events e
+		LEFT JOIN event_routes r ON r.event_id = e.id
+		WHERE e.kind = ? AND r.event_id IS NULL`, inboxKind)
+	if err != nil {
+		return 0, err
+	}
+	type todo struct {
+		id string
+		to routed
+	}
+	var list []todo
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		var payload map[string]string
+		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("event %s: %w", id, err)
+		}
+		list = append(list, todo{id, r.route(payload)})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	at := now.UTC().Format(time.RFC3339Nano)
+	for _, t := range list {
+		_, err := db.ExecContext(ctx, `INSERT INTO event_routes (event_id, route, rule, ambiguous, routed_at)
+			VALUES (?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING`,
+			t.id, t.to.Route, t.to.Rule, strings.Join(t.to.Ambiguous, " "), at)
+		if err != nil {
+			return 0, err
+		}
+	}
+	return len(list), nil
+}
+
+// routeEntry is one event in a list of route check.
+type routeEntry struct {
+	SourceID  string   `json:"source_id"`
+	Routed    string   `json:"routed"`
+	Rule      int      `json:"rule"`
+	Ambiguous []string `json:"ambiguous,omitempty"`
+	Actual    string   `json:"actual"`
+}
+
+// routeResult is what route check prints.
+type routeResult struct {
+	Status     string       `json:"status"`
+	Events     int          `json:"events"`
+	Matched    int          `json:"matched"`
+	Mismatched []routeEntry `json:"mismatched"`
+	Unrouted   []string     `json:"unrouted"`
+	Unknown    []string     `json:"unknown"`
+}
+
+// routeCheck routes every inbox.file event put at or after since with r,
+// and compares that with where its file is now (actual): the route whose
+// inbox rule names the DIR holding it, which is the DIR it was first seen in
+// while the file is still there, else another DIR holding a file of the
+// event's name, size and content, since a program moved it there. A file found in no DIR, or in a DIR no inbox rule
+// names, is unknown: listed, but not a mismatch, since nothing shows where
+// it went. It reads dirs and the database and writes nothing.
+func routeCheck(ctx context.Context, environ []string, r *Routes, dirs []string, since time.Time, now time.Time) (routeResult, error) {
+	res := routeResult{Status: "ok", Mismatched: []routeEntry{}, Unrouted: []string{}, Unknown: []string{}}
+	inboxRoute := map[string]string{}
+	for _, rule := range r.Rules {
+		if rule.Inbox != "" && len(rule.Kind) == 0 && len(rule.Field) == 0 {
+			if _, ok := inboxRoute[rule.Inbox]; !ok {
+				inboxRoute[rule.Inbox] = rule.Route
+			}
+		}
+	}
+	byName := map[string][]inboxFile{}
+	for _, dir := range dirs {
+		if err := walkInbox(dir, func(path string, d fs.DirEntry) error {
+			if uncopyable(d) == "" {
+				byName[d.Name()] = append(byName[d.Name()], inboxFile{dir, d.Name(), path})
+			}
+			return nil
+		}); err != nil {
+			return res, err
+		}
+	}
+	p, err := resolve(environ)
+	if err != nil {
+		return res, err
+	}
+	db, err := openDB(ctx, p.dir)
+	if err != nil {
+		return res, err
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(ctx, "SELECT source_id, payload, put_at FROM events WHERE kind = ? ORDER BY source_id", inboxKind)
+	if err != nil {
+		return res, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sourceID, raw, putAt string
+		if err := rows.Scan(&sourceID, &raw, &putAt); err != nil {
+			return res, err
+		}
+		if t, err := time.Parse(time.RFC3339Nano, putAt); err == nil && t.Before(since) {
+			continue
+		}
+		var payload map[string]string
+		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+			return res, err
+		}
+		id := legacyID(sourceID, payload, dirs[0])
+		if payload["inbox"] == "" {
+			payload["inbox"] = dirs[0]
+		}
+		res.Events++
+		to := r.route(payload)
+		if to.Route == "" {
+			res.Unrouted = append(res.Unrouted, id)
+			continue
+		}
+		// Where its file is: its own DIR if the file is still there, else
+		// another DIR holding the same file, which a program moved there.
+		where := ""
+		for _, f := range byName[payload["name"]] {
+			if where == payload["inbox"] {
+				break
+			}
+			same, err := sameFile(f, payload, now)
+			if err != nil {
+				return res, err
+			}
+			if same && (where == "" || f.dir == payload["inbox"]) {
+				where = f.dir
+			}
+		}
+		actual := ""
+		if where != "" {
+			actual = inboxRoute[where]
+		}
+		switch {
+		case actual == "":
+			res.Unknown = append(res.Unknown, id)
+		case actual == to.Route:
+			res.Matched++
+		default:
+			res.Mismatched = append(res.Mismatched, routeEntry{id, to.Route, to.Rule, to.Ambiguous, actual})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return res, err
+	}
+	if len(res.Mismatched)+len(res.Unrouted) > 0 {
+		res.Status = "mismatch"
+	}
+	return res, nil
+}
