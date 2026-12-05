@@ -60,7 +60,7 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 		if f == nil {
 			return nil, UsageError("unknown_flag", "unknown flag %s", a)
 		}
-		_, many := f.Value.(*list)
+		_, many := f.Value.(repeatable)
 		if seen[f.Name] && !many && !isBoolFlag(f) {
 			return nil, UsageError("invalid_input", "flag --%s is given more than once", f.Name)
 		}
@@ -84,11 +84,30 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 	return positional, nil
 }
 
+// repeatable is the value of a flag that may be given more than once.
+type repeatable interface{ repeatable() }
+
 // list is the value of a flag that may be given more than once.
 type list []string
 
 func (l *list) String() string     { return "" }
 func (l *list) Set(s string) error { *l = append(*l, s); return nil }
+func (l *list) repeatable()        {}
+
+// nonEmptyList is a list that refuses an empty value.
+type nonEmptyList struct {
+	l    *list
+	need string
+}
+
+func (n nonEmptyList) String() string { return "" }
+func (n nonEmptyList) repeatable()    {}
+func (n nonEmptyList) Set(s string) error {
+	if s == "" {
+		return errors.New("needs " + n.need)
+	}
+	return n.l.Set(s)
+}
 
 // repeated declares a flag that may be given more than once, and says so in
 // its help; each value is appended to the returned list.
@@ -101,6 +120,14 @@ func repeated(fs *flag.FlagSet, name, usage string) *[]string {
 func isBoolFlag(f *flag.Flag) bool {
 	b, ok := f.Value.(interface{ IsBoolFlag() bool })
 	return ok && b.IsBoolFlag()
+}
+
+// NonEmptyList declares a flag that may be given more than once and refuses
+// an explicitly empty value, as NonEmpty does.
+func NonEmptyList(fs *flag.FlagSet, name, usage, need string) *[]string {
+	l := new(list)
+	fs.Var(nonEmptyList{l, need}, name, usage+" Repeatable.")
+	return (*[]string)(l)
 }
 
 // NonEmpty declares a string flag that refuses an explicitly empty value, so

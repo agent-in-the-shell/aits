@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -113,13 +112,18 @@ with "." into an event, once its mtime is 2s old:
   kind       inbox.file
   source_id  the file's name, so a file the other program moves into a
              subdirectory (such as done/) stays one event
-  payload    name; dir, the subdirectory it was first seen in ("." for DIR);
-             size; content, the bytes if valid UTF-8 and at most 32 KiB,
-             else content_omitted: too_large or not_utf8
+  payload    name; inbox, the absolute DIR it was first seen in; dir, the
+             subdirectory of that DIR ("." for DIR itself); size; content,
+             the bytes if valid UTF-8 and at most 32 KiB, else
+             content_omitted: too_large or not_utf8
   put_at     the file's mtime
-serve only reads DIR: it never creates, moves, rewrites, removes or changes
-the mode of anything there. Each name is copied once; a restart does not copy
-recorded names again. A file that cannot be copied (a symlink, an unreadable
+--inbox may be given more than once, for several programs' inboxes. A name
+is one event across all of them, so a file one program moves into another's
+inbox under the same name is recorded once, where it was first seen. A DIR
+given twice, or inside another DIR, is invalid_input.
+serve only reads each DIR: it never creates, moves, rewrites, removes or
+changes the mode of anything there. Each name is copied once; a restart does
+not copy recorded names again. A file that cannot be copied (a symlink, an unreadable
 file) is reported once on stderr and skipped.
 
 SIGTERM, SIGINT or SIGHUP stops it after the event in hand, also while it
@@ -139,21 +143,20 @@ Errors: unknown_flag, invalid_input (exit 2); already_serving, inbox,
 schema_too_new, store (exit 1).
 `,
 		Setup: func(fs *flag.FlagSet) cli.Runner {
-			inboxDir := cli.NonEmpty(fs, "inbox", "Also copy the files under `DIR`, read-only, into inbox.file events.", "a directory")
+			given := cli.NonEmptyList(fs, "inbox", "Also copy the files under `DIR`, read-only, into inbox.file events.", "a directory")
 			return func(ctx context.Context, env *cli.Env, args []string) (int, error) {
 				if len(args) != 0 {
 					return 0, cli.UsageError("invalid_input", "serve takes no arguments")
 				}
-				if *inboxDir != "" {
-					if err := checkInboxDir(*inboxDir); err != nil {
-						return 0, err
-					}
+				dirs, err := inboxDirs(*given)
+				if err != nil {
+					return 0, cli.UsageError("invalid_input", "%v", err)
 				}
 				p, err := resolve(env.Environ)
 				if err != nil {
 					return 0, dbError(err)
 				}
-				n, err := serve(ctx, p, *inboxDir, env.Stderr)
+				n, err := serve(ctx, p, dirs, env.Stderr)
 				if err != nil {
 					return 0, dbError(err)
 				}
@@ -168,29 +171,23 @@ schema_too_new, store (exit 1).
 	}
 }
 
-// checkInboxDir refuses an --inbox that is not a directory.
-func checkInboxDir(dir string) error {
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		return cli.UsageError("invalid_input", "--inbox %s is not a directory", dir)
-	}
-	return nil
-}
-
 func inboxCheck() *cli.Command {
 	return &cli.Command{
 		Name:    "check",
-		Summary: "Compare the files under an inbox with the events serve --inbox recorded.",
-		Details: `check walks DIR as serve --inbox does (regular files whose name does not
-start with ".", outside dot-named directories) and matches each file name with
-the inbox.file event of that source id in $AITS_HOME/gw/gw.db. It only reads
-DIR, works whether or not serve is running, and creates an empty database if
-there is none.
+		Summary: "Compare the files under inboxes with the events serve --inbox recorded.",
+		Details: `check walks each DIR as serve --inbox does (regular files whose name does
+not start with ".", outside dot-named directories) and matches each file name
+with the inbox.file event of that source id in $AITS_HOME/gw/gw.db. Give it
+the same --inbox list as serve: a file moved from one DIR into another is
+then still matched, and a recorded name found under no DIR is extra. It only
+reads each DIR, works whether or not serve is running, and creates an empty
+database if there is none.
 
 Output (--json):
   {"status":"ok|mismatch","files":N,"events":N,"matched":N,"pending":N,
    "skipped":N,"missed":[NAME...],"extra":[{"name":…,"reason":…}...],
    "duplicates":[{"name":…,"reason":…}...]}
-  files       files under DIR that serve --inbox would copy
+  files       files under the DIRs that serve --inbox would copy
   events      inbox.file events recorded
   matched     names with one file and one event whose size, and content
               when copied, equal the file's
@@ -201,7 +198,7 @@ Output (--json):
   extra       events with no file (reason no_file), or whose file's size or
               content differs (changed)
   duplicates  an event put more than once (reason seen), or one name on more
-              than one file under DIR (files)
+              than one file under the DIRs (files)
 status is ok when missed, extra and duplicates are empty, else mismatch;
 both exit 0. Lists are sorted by name. Without --json, one "name: value"
 line per count, then each list entry indented under its name.
@@ -215,18 +212,19 @@ Errors: unknown_flag, invalid_input (exit 2); inbox, schema_too_new, store
 (exit 1).
 `,
 		Setup: func(fs *flag.FlagSet) cli.Runner {
-			inboxDir := cli.NonEmpty(fs, "inbox", "The inbox `DIR` that serve --inbox copies; required.", "a directory")
+			given := cli.NonEmptyList(fs, "inbox", "An inbox `DIR` that serve --inbox copies; at least one is required.", "a directory")
 			return func(ctx context.Context, env *cli.Env, args []string) (int, error) {
 				if len(args) != 0 {
 					return 0, cli.UsageError("invalid_input", "check takes no arguments")
 				}
-				if *inboxDir == "" {
+				if len(*given) == 0 {
 					return 0, cli.UsageError("invalid_input", "check needs --inbox")
 				}
-				if err := checkInboxDir(*inboxDir); err != nil {
-					return 0, err
+				dirs, err := inboxDirs(*given)
+				if err != nil {
+					return 0, cli.UsageError("invalid_input", "%v", err)
 				}
-				r, err := check(ctx, env.Environ, *inboxDir, time.Now())
+				r, err := check(ctx, env.Environ, dirs, time.Now())
 				if err != nil {
 					return 0, dbError(err)
 				}
