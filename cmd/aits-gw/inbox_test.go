@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -161,8 +163,12 @@ func TestInboxReadOnly(t *testing.T) {
 		"d.json":     {"name": "d.json", "inbox": in, "dir": filepath.Join("nested", "x"), "size": "1", "content": "d"},
 		"fresh.json": {"name": "fresh.json", "inbox": in, "dir": ".", "size": "3", "content": "new"},
 	}
-	if got := h.inboxEvents(); !reflect.DeepEqual(got, want) {
-		t.Errorf("inbox events:\n got  %v\n want %v", got, want)
+	byID := map[string]map[string]string{}
+	for name, e := range want {
+		byID[in+"/"+name] = e
+	}
+	if got := h.inboxEvents(); !reflect.DeepEqual(got, byID) {
+		t.Errorf("inbox events:\n got  %v\n want %v", got, byID)
 	}
 	h.settled()
 	if after := snapshot(t, dir); !maps.Equal(before, after) {
@@ -195,7 +201,7 @@ func TestInboxMoved(t *testing.T) {
 	if out := s.stop(t); !strings.Contains(out.stdout, `"ingested":1`) {
 		t.Errorf("restarted serve copied recorded files again: %q", out.stdout)
 	}
-	if got := h.inboxEvents()["a.json"]["dir"]; got != "." {
+	if got := h.inboxEvents()[id(t, dir, "a.json")]["dir"]; got != "." {
 		t.Errorf("a.json dir = %q, want the directory it was first seen in", got)
 	}
 }
@@ -210,46 +216,147 @@ func realDir(t *testing.T, dir string) string {
 	return d
 }
 
-// TestInboxMany checks several --inbox dirs (#180): each file is recorded
-// with the inbox it was seen in, and a file one program moves into another's
-// inbox under the same name stays one event, which check with both dirs
-// matches and check with only the first reports as extra.
+// id is the source id serve gives the file named name in the inbox dir.
+func id(t *testing.T, dir, name string) string { return realDir(t, dir) + "/" + name }
+
+// TestInboxMany checks several --inbox dirs (#180, #182): each file is an
+// event of its own inbox, so one name sent to two inboxes is two events and
+// a file moved from one inbox into another is an event in each; check with
+// both dirs matches them all, and with only the first reports the others
+// extra.
 func TestInboxMany(t *testing.T) {
 	h := newHome(t)
-	main, lead := t.TempDir(), t.TempDir()
+	main, lead, other := t.TempDir(), t.TempDir(), t.TempDir()
 	writeInbox(t, main, map[string]string{"a.json": "a"})
-	writeInbox(t, lead, map[string]string{"done/l.json": "l"})
-	s := h.serve("--inbox", main, "--inbox", lead)
-	h.until("both inboxes", func(st status) bool { return st.Events == 2 })
+	writeInbox(t, lead, map[string]string{"done/l.json": "l", "done/b.json": "to lead"})
+	writeInbox(t, other, map[string]string{"b.json": "to other"})
+	s := h.serve("--inbox", main, "--inbox", lead, "--inbox", other)
+	h.until("every inbox", func(st status) bool { return st.Events == 4 })
 	writeInbox(t, main, map[string]string{"f.json": "f"})
-	h.until("f.json", func(st status) bool { return st.Events == 3 })
+	h.until("f.json", func(st status) bool { return st.Events == 5 })
 	// Forwarded: moved from the main inbox into the lead's, same name.
 	if err := os.Rename(filepath.Join(main, "f.json"), filepath.Join(lead, "f.json")); err != nil {
 		t.Fatal(err)
 	}
-	writeInbox(t, lead, map[string]string{"m.json": "m"})
-	st := h.until("m.json", func(st status) bool { return st.Events == 4 })
+	st := h.until("f.json in the lead's inbox", func(st status) bool { return st.Events == 6 })
 	s.stop(t)
 	if st.Duplicates != 0 {
-		t.Errorf("status = %+v, want the forwarded file once", st)
+		t.Errorf("status = %+v, want no duplicates", st)
 	}
 
 	ev := h.inboxEvents()
-	for name, want := range map[string]string{"a.json": main, "l.json": lead, "f.json": main, "m.json": lead} {
-		if got := ev[name]["inbox"]; got != realDir(t, want) {
-			t.Errorf("%s inbox = %q, want %q", name, got, realDir(t, want))
+	for _, want := range []struct{ dir, name, content string }{
+		{main, "a.json", "a"}, {lead, "l.json", "l"}, {lead, "b.json", "to lead"},
+		{other, "b.json", "to other"}, {main, "f.json", "f"}, {lead, "f.json", "f"},
+	} {
+		e, ok := ev[id(t, want.dir, want.name)]
+		if !ok || e["inbox"] != realDir(t, want.dir) || e["content"] != want.content {
+			t.Errorf("event %s = %v, want inbox %s and content %q", id(t, want.dir, want.name), e, realDir(t, want.dir), want.content)
 		}
 	}
-	both := h.run("inbox", "check", "--inbox", main, "--inbox", lead, "--json")
+	all := h.run("inbox", "check", "--inbox", main, "--inbox", lead, "--inbox", other, "--json")
 	var r checkResult
-	decode(t, both.stdout, &r)
-	clean := checkResult{Status: "ok", Files: 4, Events: 4, Matched: 4, Missed: []string{}, Extra: []checkEntry{}, Duplicates: []checkEntry{}}
-	if both.code != 0 || !reflect.DeepEqual(r, clean) {
-		t.Errorf("check with both inboxes: code=%d %+v, want %+v", both.code, r, clean)
+	decode(t, all.stdout, &r)
+	clean := checkResult{Status: "ok", Files: 5, Events: 6, Matched: 6, Missed: []string{}, Extra: []checkEntry{}, Duplicates: []checkEntry{}}
+	if all.code != 0 || !reflect.DeepEqual(r, clean) {
+		t.Errorf("check with every inbox: code=%d %+v, want %+v", all.code, r, clean)
 	}
 	r = h.check(main)
-	if r.Status != "mismatch" || len(r.Extra) != 3 {
-		t.Errorf("check with the main inbox only = %+v, want the lead's 3 names extra", r)
+	if r.Status != "mismatch" || len(r.Extra) != 5 {
+		t.Errorf("check with the main inbox only = %+v, want 5 extra: 4 elsewhere, f.json moved away", r)
+	}
+}
+
+// TestInboxBareIDs checks the rewrite of source ids recorded before #182
+// (the bare file name): check reads them as serve would rewrite them and
+// changes nothing; serve rewrites them once, after a backup, to the inbox in
+// their payload or else the first --inbox, records the files they hid, and a
+// second serve changes nothing.
+func TestInboxBareIDs(t *testing.T) {
+	h := newHome(t)
+	main, lead, other := t.TempDir(), t.TempDir(), t.TempDir()
+	writeInbox(t, main, map[string]string{"a.json": "a"})
+	writeInbox(t, lead, map[string]string{"done/x.json": "x to lead"})
+	s := h.serve("--inbox", main, "--inbox", lead)
+	h.until("both files", func(st status) bool { return st.Events == 2 })
+	s.stop(t)
+	// As recorded before #182: bare names; a.json from before several
+	// --inbox, without an inbox in its payload.
+	db := h.db()
+	for _, q := range []string{
+		"UPDATE events SET source_id = json_extract(payload, '$.name') WHERE kind = 'inbox.file'",
+		"UPDATE events SET payload = json_remove(payload, '$.inbox') WHERE source_id = 'a.json'",
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The same name sent to another inbox, hidden by the bare id.
+	writeInbox(t, other, map[string]string{"x.json": "x to other"})
+	time.Sleep(2100 * time.Millisecond) // settled, so not pending
+
+	dirs := []string{"--inbox", main, "--inbox", lead, "--inbox", other}
+	before := h.inboxEvents()
+	out := h.run(append([]string{"inbox", "check", "--json"}, dirs...)...)
+	var r checkResult
+	decode(t, out.stdout, &r)
+	want := checkResult{Status: "mismatch", Files: 3, Events: 2, Matched: 2, Missed: []string{id(t, other, "x.json")}, Extra: []checkEntry{}, Duplicates: []checkEntry{}}
+	if !reflect.DeepEqual(r, want) {
+		t.Errorf("check before the rewrite = %+v\nwant %+v", r, want)
+	}
+	if after := h.inboxEvents(); !reflect.DeepEqual(before, after) {
+		t.Errorf("check rewrote events:\n before %v\n after  %v", before, after)
+	}
+	backup := filepath.Join(h.aits, "gw", "gw.db.before-inbox-ids")
+	if _, err := os.Lstat(backup); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("check made a backup: %v", err)
+	}
+
+	s = h.serve(dirs...)
+	h.until("the hidden x.json", func(st status) bool { return st.Events == 3 })
+	out = s.stop(t)
+	if !strings.Contains(out.stderr, "rewrote 2 inbox.file source ids") {
+		t.Errorf("serve stderr = %q, want the rewrite reported", out.stderr)
+	}
+	ev := h.inboxEvents()
+	for _, want := range []struct{ dir, name string }{{main, "a.json"}, {lead, "x.json"}, {other, "x.json"}} {
+		if e, ok := ev[id(t, want.dir, want.name)]; !ok || e["inbox"] != realDir(t, want.dir) {
+			t.Errorf("event %s = %v, want inbox %s", id(t, want.dir, want.name), e, realDir(t, want.dir))
+		}
+	}
+	info, err := os.Stat(backup)
+	if err != nil {
+		t.Fatalf("no backup before the rewrite: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("backup mode = %v, want 0600", info.Mode().Perm())
+	}
+	bdb, err := sql.Open("sqlite", "file:"+backup+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bare int
+	if err := bdb.QueryRow("SELECT COUNT(*) FROM events WHERE source_id IN ('a.json', 'x.json')").Scan(&bare); err != nil || bare != 2 {
+		t.Errorf("backup holds %d bare ids (%v), want 2", bare, err)
+	}
+	bdb.Close()
+
+	// Again: nothing to rewrite, the backup is kept as it was.
+	out = h.serve(dirs...).stop(t)
+	if strings.Contains(out.stderr, "rewrote") {
+		t.Errorf("second serve rewrote again: %q", out.stderr)
+	}
+	if again := h.inboxEvents(); !reflect.DeepEqual(again, ev) {
+		t.Errorf("second serve changed events:\n %v\n %v", ev, again)
+	}
+	if info2, err := os.Stat(backup); err != nil || !info2.ModTime().Equal(info.ModTime()) {
+		t.Errorf("second serve touched the backup: %v", err)
+	}
+	out = h.run(append([]string{"inbox", "check", "--json"}, dirs...)...)
+	decode(t, out.stdout, &r)
+	clean := checkResult{Status: "ok", Files: 3, Events: 3, Matched: 3, Missed: []string{}, Extra: []checkEntry{}, Duplicates: []checkEntry{}}
+	if !reflect.DeepEqual(r, clean) {
+		t.Errorf("check after the rewrite = %+v, want %+v", r, clean)
 	}
 }
 

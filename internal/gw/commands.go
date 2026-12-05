@@ -110,17 +110,25 @@ With --inbox DIR, each poll also walks DIR and its subdirectories, which
 another program owns, and copies each regular file whose name does not start
 with "." into an event, once its mtime is 2s old:
   kind       inbox.file
-  source_id  the file's name, so a file the other program moves into a
-             subdirectory (such as done/) stays one event
-  payload    name; inbox, the absolute DIR it was first seen in; dir, the
-             subdirectory of that DIR ("." for DIR itself); size; content,
-             the bytes if valid UTF-8 and at most 32 KiB, else
-             content_omitted: too_large or not_utf8
+  source_id  DIR/NAME: the absolute DIR and the file's name, so a file the
+             other program moves into a subdirectory (such as done/) stays
+             one event
+  payload    name; inbox, the absolute DIR; dir, the subdirectory of DIR it
+             was first seen in ("." for DIR itself); size; content, the
+             bytes if valid UTF-8 and at most 32 KiB, else content_omitted:
+             too_large or not_utf8
   put_at     the file's mtime
---inbox may be given more than once, for several programs' inboxes. A name
-is one event across all of them, so a file one program moves into another's
-inbox under the same name is recorded once, where it was first seen. A DIR
-given twice, or inside another DIR, is invalid_input.
+--inbox may be given more than once, for several programs' inboxes. Each
+DIR's files are their own events: the same name in two DIRs, such as one
+message sent to two programs, is two events, and a file one program moves
+into another's DIR is an event in each. A DIR given twice, or inside another
+DIR, is invalid_input.
+
+Events recorded before source ids held the DIR (bare NAME) are rewritten to
+DIR/NAME when serve starts with --inbox: DIR is the inbox in their payload,
+else the first --inbox. gw.db is first copied to
+$AITS_HOME/gw/gw.db.before-inbox-ids, unless that file exists; serve reports
+how many it rewrote on stderr. Rewritten events are not touched again.
 serve only reads each DIR: it never creates, moves, rewrites, removes or
 changes the mode of anything there. Each name is copied once; a restart does
 not copy recorded names again. A file that cannot be copied (a symlink, an unreadable
@@ -178,8 +186,11 @@ func inboxCheck() *cli.Command {
 		Details: `check walks each DIR as serve --inbox does (regular files whose name does
 not start with ".", outside dot-named directories) and matches each file name
 with the inbox.file event of that source id in $AITS_HOME/gw/gw.db. Give it
-the same --inbox list as serve: a file moved from one DIR into another is
-then still matched, and a recorded name found under no DIR is extra. It only
+the same --inbox list as serve, first DIR first. Each event is matched by
+its source id, DIR/NAME (an event with a bare NAME is read as serve would
+rewrite it; check does not rewrite it). An event whose file is gone from its
+DIR is still matched when another DIR holds a file of the same name, size
+and content: a program moved it there. It only
 reads each DIR, works whether or not serve is running, and creates an empty
 database if there is none.
 
@@ -194,13 +205,13 @@ Output (--json):
   pending     unrecorded files less than 10s old; not counted as missed
   skipped     entries serve --inbox never copies (not a regular file, or a
               name it refuses)
-  missed      names of files older than that with no event
+  missed      source ids (DIR/NAME) of files older than that with no event
   extra       events with no file (reason no_file), or whose file's size or
               content differs (changed)
-  duplicates  an event put more than once (reason seen), or one name on more
-              than one file under the DIRs (files)
+  duplicates  an event put more than once (reason seen), or one NAME on more
+              than one file under its DIR (files)
 status is ok when missed, extra and duplicates are empty, else mismatch;
-both exit 0. Lists are sorted by name. Without --json, one "name: value"
+both exit 0. Entries are named by source id; lists are sorted by it. Without --json, one "name: value"
 line per count, then each list entry indented under its name.
 
 Exit codes:

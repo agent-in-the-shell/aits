@@ -29,13 +29,117 @@ const (
 // rewritten, removed or chmod'ed, so the programs that consume them see
 // exactly what they would without aits-gw.
 //
-// A name is one event across all dirs (#180): a file that one program moves
-// from its inbox into another's, under the same name, is not a second event.
+// A file's source id is its inbox and name (inboxID, #182): the same name in
+// two inboxes, such as one message sent to two programs, is two events, and
+// a file moved into a subdirectory of its inbox (done/) stays one.
 type inbox struct {
 	dirs []string // absolute, none inside another
-	// seen holds the names already recorded, reported or copied: each is read
-	// at most once per serve.
+	// seen holds the source ids already recorded, reported or copied: each is
+	// read at most once per serve.
 	seen map[string]bool
+}
+
+// inboxID is the source id of the file named name in the inbox dir.
+func inboxID(dir, name string) string { return dir + "/" + name }
+
+// legacyID is the source id an inbox.file event recorded before #182 has
+// now. Those used the bare name; the inbox is the payload's, which only
+// events recorded with several --inbox carry, else first, the first --inbox:
+// before several were allowed, there was only one.
+func legacyID(sourceID string, payload map[string]string, first string) string {
+	if strings.Contains(sourceID, "/") { // already an inboxID: names hold no "/"
+		return sourceID
+	}
+	dir := payload["inbox"]
+	if dir == "" {
+		dir = first
+	}
+	return inboxID(dir, sourceID)
+}
+
+// backupBeforeIDs is the copy of gw.db taken before its inbox.file source ids
+// are rewritten (adoptIDs).
+const backupBeforeIDs = "gw.db.before-inbox-ids"
+
+// adoptIDs rewrites the inbox.file events recorded before #182 to their
+// inboxID (legacyID), adding the inbox to the payload of those that lack it.
+// It first copies the database to dir/backupBeforeIDs, unless that copy
+// exists. Events already rewritten are left alone, so running it again
+// changes nothing; it returns how many it rewrote.
+func adoptIDs(ctx context.Context, db *sql.DB, dir, first string) (int, error) {
+	var old int
+	q := "SELECT COUNT(*) FROM events WHERE kind = ? AND instr(source_id, '/') = 0"
+	if err := db.QueryRowContext(ctx, q, inboxKind).Scan(&old); err != nil || old == 0 {
+		return 0, err
+	}
+	// The copy is made into an empty 0600 file (P7), which VACUUM INTO
+	// accepts; an empty one left by a failed copy is filled this time.
+	backup := filepath.Join(dir, backupBeforeIDs)
+	fi, err := os.Lstat(backup)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && fi.Mode().IsRegular() && fi.Size() == 0 {
+		if err := store.Touch(backup); err != nil {
+			return 0, err
+		}
+		if _, err := db.ExecContext(ctx, "VACUUM INTO ?", backup); err != nil {
+			return 0, fmt.Errorf("back up gw.db before rewriting inbox source ids: %w", err)
+		}
+	} else if err != nil {
+		return 0, err
+	}
+	// BEGIN IMMEDIATE takes the write lock first, waiting for it as
+	// busy_timeout says: a read that later wants to write fails at once
+	// with SQLITE_BUSY if another process (a status) holds it then.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return 0, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		}
+	}()
+	rows, err := conn.QueryContext(ctx, "SELECT id, source_id, payload FROM events WHERE kind = ? AND instr(source_id, '/') = 0", inboxKind)
+	if err != nil {
+		return 0, err
+	}
+	type change struct{ id, sourceID, payload string }
+	var changes []change
+	for rows.Next() {
+		var id, sourceID, raw string
+		if err := rows.Scan(&id, &sourceID, &raw); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		var payload map[string]string
+		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("event %s: %w", id, err)
+		}
+		if payload["inbox"] == "" {
+			payload["inbox"] = first
+		}
+		b, _ := json.Marshal(payload) // cannot fail: strings only
+		changes = append(changes, change{id, legacyID(sourceID, payload, first), string(b)})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, c := range changes {
+		if _, err := conn.ExecContext(ctx, "UPDATE events SET source_id = ?, payload = ? WHERE id = ?", c.sourceID, c.payload, c.id); err != nil {
+			return 0, fmt.Errorf("rewrite event %s to %s: %w", c.id, c.sourceID, err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return 0, err
+	}
+	committed = true
+	return len(changes), nil
 }
 
 // errInbox wraps a failure to walk the inbox; serve exits so its supervisor
@@ -44,9 +148,18 @@ type errInbox struct{ err error }
 
 func (e errInbox) Error() string { return "inbox: " + e.err.Error() }
 
-// openInbox returns the inbox at dirs (see inboxDirs), knowing every name
-// already recorded.
-func openInbox(ctx context.Context, db *sql.DB, dirs []string) (*inbox, error) {
+// openInbox returns the inbox at dirs (see inboxDirs), knowing every source
+// id already recorded, after rewriting the ids recorded before #182 (adoptIDs;
+// dbDir holds gw.db).
+func openInbox(ctx context.Context, db *sql.DB, dbDir string, dirs []string, stderr io.Writer) (*inbox, error) {
+	n, err := adoptIDs(ctx, db, dbDir, dirs[0])
+	if err != nil {
+		return nil, err
+	}
+	if n > 0 {
+		fmt.Fprintf(stderr, "aits-gw: rewrote %d inbox.file source ids to inbox/name under %s; gw.db before that is %s\n",
+			n, dirs[0], filepath.Join(dbDir, backupBeforeIDs))
+	}
 	in := &inbox{dirs: dirs, seen: map[string]bool{}}
 	rows, err := db.QueryContext(ctx, "SELECT source_id FROM events WHERE kind = ?", inboxKind)
 	if err != nil {
@@ -98,8 +211,7 @@ func uncopyable(d fs.DirEntry) string {
 }
 
 // scan records each file under the inbox that has settled and has not been
-// seen, and returns how many it recorded. A file's source id is its name, so
-// a file the consumer moved into a subdirectory is not a second event.
+// seen, and returns how many it recorded.
 func (in *inbox) scan(ctx context.Context, db *sql.DB, stderr io.Writer, now time.Time) (int, error) {
 	n := 0
 	for _, dir := range in.dirs {
@@ -117,11 +229,12 @@ func (in *inbox) scanDir(ctx context.Context, db *sql.DB, stderr io.Writer, now 
 			return filepath.SkipAll
 		}
 		name := d.Name()
-		if in.seen[name] {
+		id := inboxID(dir, name)
+		if in.seen[id] {
 			return nil
 		}
 		skip := func(why string) error {
-			in.seen[name] = true
+			in.seen[id] = true
 			fmt.Fprintf(stderr, "aits-gw: inbox file %s skipped: %s\n", name, why)
 			return nil
 		}
@@ -145,7 +258,7 @@ func (in *inbox) scanDir(ctx context.Context, db *sql.DB, stderr io.Writer, now 
 		if err := record(ctx, db, e, now.UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
-		in.seen[name] = true
+		in.seen[id] = true
 		*n++
 		return nil
 	})
@@ -167,7 +280,7 @@ func inboxEvent(dir, path, name string, now time.Time) (*Event, error) {
 	e := &Event{
 		ID:       newID(now),
 		Kind:     inboxKind,
-		SourceID: name,
+		SourceID: inboxID(dir, name),
 		Payload:  map[string]string{"name": name, "inbox": dir, "dir": sub, "size": strconv.FormatInt(fi.Size(), 10)},
 		PutAt:    fi.ModTime().UTC().Format(time.RFC3339Nano),
 	}

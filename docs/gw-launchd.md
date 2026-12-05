@@ -9,7 +9,8 @@ Save this as `~/Library/LaunchAgents/aits-gw.plist`, replacing the three
 `/ABSOLUTE/PATH/...` values: launchd does not expand `~` or `$HOME`. Drop the
 `--inbox` pair to record only events put with `aits-gw event put`; add one
 `--inbox` pair per inbox to watch several (for example each domain lead's
-inbox next to the main one).
+inbox next to the main one). Keep the inbox that was there first as the first
+`--inbox`: events recorded before source ids held the inbox belong to it.
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
