@@ -11,16 +11,17 @@ Usage: aits-gw COMMAND
 Record events for agents and scripts, route them and queue them for consumers to claim; aits-gw runs nothing.
 
 Commands:
-  event    Put events.
-  inbox    Compare a file inbox with its events.
-  route    Compare the routes of inbox events with where their files went.
-  serve    Record spooled events in the database until stopped.
-  status   Show whether serve is running and what is spooled and recorded.
-  wait     Claim the oldest queued delivery of a route, waiting until there is one.
-  ack      Mark a delivery handled.
-  release  Put a claimed delivery back in its queue.
-  queue    Show the open deliveries of each route.
-  help     Show help for aits-gw or one of its commands.
+  event     Put events.
+  inbox     Compare a file inbox with its events.
+  route     Compare the routes of inbox events with where their files went.
+  serve     Record spooled events in the database until stopped.
+  status    Show whether serve is running and what is spooled and recorded.
+  wait      Claim the oldest queued delivery of a route, waiting until there is one.
+  ack       Mark a delivery handled.
+  release   Put a claimed delivery back in its queue.
+  queue     Show the open deliveries of each route.
+  decision  Keep decisions that wait for the user.
+  help      Show help for aits-gw or one of its commands.
 
 Run 'aits-gw COMMAND --help' for details.
 
@@ -464,6 +465,226 @@ Output (--json):
 Routes with no open delivery are not listed, except --route.
 Without --json, one line per route, then each delivery's id, state and
 source id.
+
+Exit codes:
+  0  Printed.
+  1  The database could not be read.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
+```
+
+## aits-gw decision
+
+```text
+Usage: aits-gw decision COMMAND
+
+Keep decisions that wait for the user.
+
+Commands:
+  open      Open a decision for the user, or update the open one with the same key.
+  answer    Record the user's answer and queue it to the executor.
+  withdraw  Withdraw an open decision that no longer needs the user.
+  executed  Record that an answered decision was carried out.
+  show      Show a decision with its history.
+  list      List decisions, open ones by default.
+
+Run 'aits-gw decision COMMAND --help' for details.
+
+Errors: unknown_command, unknown_flag (exit 2).
+```
+
+## aits-gw decision open
+
+```text
+Usage: aits-gw decision open [flags]
+
+Open a decision for the user, or update the open one with the same key.
+
+Flags:
+  --due DURATION      Remind after DURATION. (default 0s)
+  --executor ROUTE    The ROUTE that carries the answer out (default: --owner).
+  --expires DURATION  Expire after DURATION. (default 0s)
+  --json              Print the result, or the error, as JSON on stdout.
+  --key KEY           Dedup KEY, e.g. lead#I12 (default: a hash of the question).
+  --link LABEL=URL    A related link LABEL=URL. Repeatable.
+  --option ID=LABEL   An option ID=LABEL. Repeatable.
+  --owner ROUTE       The ROUTE that owns the decision; required.
+  --question TEXT     What the user decides, as TEXT; required.
+  --raised-by NAME    Who raises it, a lead or worker NAME; required.
+  --recommend ID      The recommended option ID.
+  --supersedes ID     The closed decision ID this one asks again.
+  --why TEXT          Why that is recommended, as TEXT; required.
+
+A decision is a question that waits for the user, kept in gw.db so it
+outlives conversations, compaction and rewritten status files (#188). The
+program that raises one opens it; the user answers it, through this CLI or
+through an agent that records the answer on the user's behalf; the answer is
+queued to the decision's executor as a decision.answered event, which
+"aits-gw wait --route EXECUTOR" delivers; the executor reports it carried
+the answer out with "decision executed". aits-gw never acts on an answer and
+never takes a recommendation for one. Statuses: open, then answered,
+withdrawn or expired; a decision is never reopened (open a new one with
+--supersedes).
+
+DECISION (--json): {"id":"dec-YYYYMMDD-…","key":…,"owner":R,"raised_by":…,
+  "question":…,"options":[{"id","label"}],"recommendation":{"option","why"},
+  "links":[{"label","url"}],"executor":R,"supersedes":ID,"status":…,
+  "created_at":T,"updated_at":T,"due_at":T,"expires_at":T,
+  "answer":{"option","text","by","via","at"},"closed_reason":…,
+  "executed_at":T,"result":…}
+  T is a UTC time, 2006-01-02T15:04:05.000000000Z; empty fields are left out.
+
+open records a decision for --owner, the route the answer goes to unless
+--executor names another. --why is required: a recommendation is only
+useful with its reason. Options are optional (an open question); with
+options, --recommend names one. One decision per (--owner, --key) is open
+at a time: opening one whose key is open updates that decision (status
+"updated") and records the change in its history. Without --key, the key
+is a hash of the question. --due is when to remind the user (see list
+--due); --expires is when serve marks it expired and queues a
+decision.expired event to the executor.
+
+Output (--json): {"status":"opened|updated","decision":DECISION}.
+
+Exit codes:
+  0  Opened or updated.
+  1  The database failed, or --supersedes names no decision.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); decision_not_found,
+schema_too_new, store (exit 1).
+```
+
+## aits-gw decision answer
+
+```text
+Usage: aits-gw decision answer [flags] DECISION
+
+Record the user's answer and queue it to the executor.
+
+Flags:
+  --by NAME    Who answered, as a NAME. (default user)
+  --json       Print the result, or the error, as JSON on stdout.
+  --option ID  The chosen option ID.
+  --text TEXT  The answer in the user's words, as TEXT.
+  --via NAME   How the answer was given, e.g. cli or chat, as a NAME. (default cli)
+
+answer records the user's answer to open DECISION: one of its options, free
+text, or both. Run it only with an answer the user gave; an agent that
+records one on the user's behalf passes --via chat (or how it was given).
+The decision becomes answered, and a decision.answered event carrying the
+question, the recommendation and the answer is queued to its executor.
+
+Output (--json): {"status":"answered","decision":DECISION}; DECISION as in
+"aits-gw decision open --help".
+
+Exit codes:
+  0  Answered.
+  1  No such decision, not open, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); decision_not_found, not_open,
+schema_too_new, store (exit 1).
+```
+
+## aits-gw decision withdraw
+
+```text
+Usage: aits-gw decision withdraw [flags] DECISION
+
+Withdraw an open decision that no longer needs the user.
+
+Flags:
+  --by NAME      Who withdraws it, as a NAME; required.
+  --json         Print the result, or the error, as JSON on stdout.
+  --reason TEXT  Why, as TEXT; required.
+
+withdraw closes open DECISION without an answer, noting --reason.
+
+Output (--json): {"status":"withdrawn","decision":DECISION}.
+
+Exit codes:
+  0  Withdrawn.
+  1  No such decision, not open, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); decision_not_found, not_open,
+schema_too_new, store (exit 1).
+```
+
+## aits-gw decision executed
+
+```text
+Usage: aits-gw decision executed [flags] DECISION
+
+Record that an answered decision was carried out.
+
+Flags:
+  --by NAME      Who carried it out, as a NAME; required.
+  --json         Print the result, or the error, as JSON on stdout.
+  --result TEXT  The result, a link or a line of TEXT.
+
+executed records that the executor carried out answered DECISION, with an
+optional --result (a link or a line). It can be recorded once.
+
+Output (--json): {"status":"executed","decision":DECISION}.
+
+Exit codes:
+  0  Recorded.
+  1  No such decision, not answered or already executed, or the database
+     failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); decision_not_found,
+not_answered, schema_too_new, store (exit 1).
+```
+
+## aits-gw decision show
+
+```text
+Usage: aits-gw decision show [flags] DECISION
+
+Show a decision with its history.
+
+Flags:
+  --json  Print the result, or the error, as JSON on stdout.
+
+show prints DECISION with "history", every change to it, oldest first:
+[{"at":T,"by":NAME,"change":{…}}].
+
+Output (--json): {"status":"ok","decision":DECISION}.
+
+Exit codes:
+  0  Printed.
+  1  No such decision, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); decision_not_found,
+schema_too_new, store (exit 1).
+```
+
+## aits-gw decision list
+
+```text
+Usage: aits-gw decision list [flags]
+
+List decisions, open ones by default.
+
+Flags:
+  --due            Only open decisions past their due time.
+  --json           Print the result, or the error, as JSON on stdout.
+  --owner ROUTE    Only decisions of ROUTE.
+  --status STATUS  Only decisions in STATUS: open, answered, withdrawn, expired or all. (default open)
+
+list prints decisions oldest first: open ones, or those of --status (all
+for every one), of --owner. With --due, only open decisions whose due time
+has passed: the ones to remind the user of.
+
+Output (--json): {"status":"ok","decisions":[DECISION...]}; DECISION as in
+"aits-gw decision open --help". Without --json, each decision's id,
+status, owner, key and question, its options (the recommended one marked
+*), why, links and due time.
 
 Exit codes:
   0  Printed.

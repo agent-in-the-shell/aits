@@ -53,6 +53,40 @@ var migrations = []string{
 		acked_how   TEXT NOT NULL DEFAULT '',
 		evidence    TEXT NOT NULL DEFAULT '{}'
 	) STRICT`,
+	// 4: decisions waiting for the user (#188), kept here so they outlive
+	// conversations and rewritten status files. JSON columns: options
+	// [{"id","label"}], recommendation {"option","why"}, links
+	// [{"label","url"}], answer {"option","text","by","via","at"}.
+	`CREATE TABLE decisions (
+		id             TEXT PRIMARY KEY,
+		key            TEXT NOT NULL,
+		owner          TEXT NOT NULL,
+		raised_by      TEXT NOT NULL,
+		question       TEXT NOT NULL,
+		options        TEXT NOT NULL,
+		recommendation TEXT NOT NULL,
+		links          TEXT NOT NULL,
+		executor       TEXT NOT NULL,
+		supersedes     TEXT NOT NULL DEFAULT '',
+		status         TEXT NOT NULL CHECK (status IN ('open', 'answered', 'withdrawn', 'expired')),
+		created_at     TEXT NOT NULL,
+		updated_at     TEXT NOT NULL,
+		due_at         TEXT NOT NULL DEFAULT '',
+		expires_at     TEXT NOT NULL DEFAULT '',
+		answer         TEXT NOT NULL DEFAULT '{}',
+		closed_reason  TEXT NOT NULL DEFAULT '',
+		executed_at    TEXT NOT NULL DEFAULT '',
+		result         TEXT NOT NULL DEFAULT ''
+	) STRICT`,
+	// 5: one open decision per (owner, key).
+	`CREATE UNIQUE INDEX decisions_open_key ON decisions (owner, key) WHERE status = 'open'`,
+	// 6: every change to a decision, appended and never edited.
+	`CREATE TABLE decision_history (
+		decision_id TEXT NOT NULL REFERENCES decisions (id),
+		at          TEXT NOT NULL,
+		by          TEXT NOT NULL,
+		change      TEXT NOT NULL
+	) STRICT`,
 }
 
 // openDB opens dir/gw.db, creating it 0600 (P7), and migrates it to the
