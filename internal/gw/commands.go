@@ -136,8 +136,10 @@ not copy recorded names again. A file that cannot be copied (a symlink, an unrea
 file) is reported once on stderr and skipped.
 
 With --routes FILE, each poll also records the route of every inbox.file
-event that has none, as FILE's rules give it (see "aits-gw route check
---help" for the file), and queues the event as one delivery to that route,
+event that has none, and with a version 2 FILE of every event of a kind it
+declares, as FILE's rules give it (see "aits-gw route check --help" for the
+file; an event of a kind a version 2 FILE does not declare gets no route
+and no delivery, and status counts it as undeclared), and queues the event as one delivery to that route,
 for a consumer to claim with "aits-gw wait" (#186). serve also acks each
 open delivery whose file the inbox's consumer filed under FILE's done_dir
 (done), moved to another --inbox (moved; that copy is a delivery of its
@@ -305,12 +307,16 @@ serve is running, and creates an empty database if there is none.
 Output (--json):
   {"status":"ok","serving":BOOL,"spooled":N,"rejected":N,"events":N,
    "duplicates":N,"last_ingested_at":"RFC 3339 time or empty",
-   "schema_version":N}
+   "schema_version":N,"undeclared":N,
+   "undeclared_kinds":[{"kind":K,"events":N,"last_put_at":T}...]}
   serving     a serve holds the lock now
   spooled     events put and not yet recorded
   rejected    spool files serve could not read as an event
   events      events recorded, one per (KIND, --source-id)
   duplicates  later puts of a recorded (KIND, --source-id)
+  undeclared  events serve --routes did not route because the routes file
+              (version 2) does not declare their kind (fail closed); by kind
+              in undeclared_kinds, left out when there are none
 Without --json, one "name: value" line per field.
 
 Exit codes:
@@ -332,8 +338,11 @@ Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
 				if env.JSON {
 					cli.WriteJSON(env.Stdout, st)
 				} else {
-					fmt.Fprintf(env.Stdout, "serving: %t\nspooled: %d\nrejected: %d\nevents: %d\nduplicates: %d\nlast_ingested_at: %s\nschema_version: %d\n",
-						st.Serving, st.Spooled, st.Rejected, st.Events, st.Duplicates, st.LastIngestedAt, st.SchemaVersion)
+					fmt.Fprintf(env.Stdout, "serving: %t\nspooled: %d\nrejected: %d\nevents: %d\nduplicates: %d\nlast_ingested_at: %s\nschema_version: %d\nundeclared: %d\n",
+						st.Serving, st.Spooled, st.Rejected, st.Events, st.Duplicates, st.LastIngestedAt, st.SchemaVersion, st.Undeclared)
+					for _, k := range st.UndeclaredKind {
+						fmt.Fprintf(env.Stdout, "  %s  %d  last %s\n", k.Kind, k.Events, k.LastPutAt)
+					}
 				}
 				return 0, nil
 			}
@@ -351,6 +360,12 @@ type statusResult struct {
 	Duplicates     int    `json:"duplicates"`
 	LastIngestedAt string `json:"last_ingested_at"`
 	SchemaVersion  int    `json:"schema_version"`
+	Undeclared     int    `json:"undeclared"`
+	UndeclaredKind []struct {
+		Kind      string `json:"kind"`
+		Events    int    `json:"events"`
+		LastPutAt string `json:"last_put_at"`
+	} `json:"undeclared_kinds,omitempty"`
 }
 
 // readStatus reads the lock, the spool and the database.
@@ -380,7 +395,28 @@ func readStatus(ctx context.Context, environ []string) (statusResult, error) {
 	st.SchemaVersion = len(migrations) // openDB refuses any other version
 	err = db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(seen - 1), 0), COALESCE(MAX(ingested_at), '') FROM events`).
 		Scan(&st.Events, &st.Duplicates, &st.LastIngestedAt)
-	return st, err
+	if err != nil {
+		return st, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT e.kind, COUNT(*), MAX(e.put_at) FROM events e
+		JOIN event_routes r ON r.event_id = e.id WHERE r.note = ? GROUP BY e.kind ORDER BY e.kind`, undeclared)
+	if err != nil {
+		return st, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k struct {
+			Kind      string `json:"kind"`
+			Events    int    `json:"events"`
+			LastPutAt string `json:"last_put_at"`
+		}
+		if err := rows.Scan(&k.Kind, &k.Events, &k.LastPutAt); err != nil {
+			return st, err
+		}
+		st.Undeclared += k.Events
+		st.UndeclaredKind = append(st.UndeclaredKind, k)
+	}
+	return st, rows.Err()
 }
 
 func routeCheckCommand() *cli.Command {
@@ -396,16 +432,27 @@ writes nothing; the routes serve recorded are not used, so a new FILE can be
 tried on past events.
 
 The routes file (JSON; unknown fields are invalid):
-  {"version":1,
-   "rules":[{"route":R, "inbox":DIR, "kind":[K...], "field":[F...],
-             "glob":[G...], "group":NAME}...],
+  {"version":1|2, "kinds":{KIND:{}...},
+   "rules":[{"route":R, "event":[KIND...], "inbox":DIR, "kind":[K...],
+             "field":[F...], "glob":[G...], "group":NAME}...],
    "ambiguous":R, "done_dir":NAME}
+  Version 1 routes inbox.file events only. Version 2 (#190) also routes
+  the kinds "kinds" declares, such as the events producers put with "event
+  put"; an event of any other kind is recorded but never routed or queued
+  (fail closed): status counts it as undeclared and check lists it. It is
+  routed once a routes file declares its kind. decision.* events go to
+  their executor and are never routed by a file.
   Rules are tried in order and the first that matches gives the route.
   Every condition a rule gives must hold; a rule with none matches all.
-  inbox   the absolute --inbox DIR the file was first seen in
-  kind    the "kind" string of the file's JSON object is one of these
-  field   with glob: the first of these strings in the file's JSON object
-          that is not empty matches a glob ('*' any run of characters, '?'
+  Fields are the strings of an inbox.file event's file (a JSON object), and
+  the payload of any other event.
+  event   the event's kind is one of these: inbox.file or declared kinds
+          (version 2)
+  inbox   an inbox.file event whose file was first seen in this absolute
+          --inbox DIR; never matches another kind
+  kind    the "kind" field is one of these
+  field   with glob: the first of these fields that is not empty matches
+          a glob ('*' any run of characters, '?'
           one; [, ] and \ are not allowed); none, or only empty ones, does
           not match
   group   when the first matching rule has a group, every rule of the group
@@ -426,14 +473,19 @@ Output (--json):
   {"status":"ok|mismatch","events":N,"matched":N,
    "mismatched":[{"source_id":…,"routed":R,"rule":N,"ambiguous":[R...],
                   "actual":R}...],
-   "unrouted":[SOURCE_ID...],"unknown":[SOURCE_ID...]}
+   "unrouted":[SOURCE_ID...],"unknown":[SOURCE_ID...],
+   "undeclared":[{"kind":K,"source_id":…}...]}
   events      inbox.file events put at or after --since (all without it)
   matched     events routed where their file is
   mismatched  events routed elsewhere; rule is the 1-based rule that matched
   unrouted    events no rule matched
   unknown     events whose file is under no DIR, or under a DIR no inbox
               rule names: listed, not a mismatch
-status is mismatch when mismatched or unrouted is not empty; both exit 0.
+  undeclared  version 2: events (after --since) of kinds FILE does not
+              declare
+events, matched, mismatched, unrouted and unknown count inbox.file events.
+status is mismatch when mismatched, unrouted or undeclared is not empty;
+both exit 0.
 Without --json, one "name: value" line per count, each list entry indented.
 
 Exit codes:
@@ -493,6 +545,10 @@ Errors: unknown_flag, invalid_input (exit 2); inbox, schema_too_new, store
 				fmt.Fprintf(env.Stdout, "unknown: %d\n", len(res.Unknown))
 				for _, id := range res.Unknown {
 					fmt.Fprintf(env.Stdout, "  %s\n", id)
+				}
+				fmt.Fprintf(env.Stdout, "undeclared: %d\n", len(res.Undeclared))
+				for _, e := range res.Undeclared {
+					fmt.Fprintf(env.Stdout, "  %s  %s\n", e.Kind, e.SourceID)
 				}
 				return 0, nil
 			}
