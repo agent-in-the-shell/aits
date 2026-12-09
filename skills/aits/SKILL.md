@@ -568,7 +568,11 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
 - `aits-gw serve --routes FILE` also records which route each `inbox.file`
   event goes to, from the rules of a routes file another program writes
   (`aits-gw route check --help` documents it). Nothing is queued or
-  delivered yet: the route is only recorded.
+  delivered yet: the route is only recorded. A version 2 routes file also
+  declares the other kinds it routes (`"kinds"`, rules with `"event"`), such
+  as events producers put with `event put`; an event of an undeclared kind
+  is recorded but never routed or queued (fail closed): `status` counts it
+  as `undeclared` and `route check` lists it.
 - `aits-gw route check --routes FILE --inbox DIR... [--since 168h] --json`
   routes the recorded events with FILE and compares each route with where
   its file went: `matched`, `mismatched` (`routed` and `actual`),

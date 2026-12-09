@@ -87,6 +87,10 @@ var migrations = []string{
 		by          TEXT NOT NULL,
 		change      TEXT NOT NULL
 	) STRICT`,
+	// 7: why an event has no route (#190): "undeclared" when a version 2
+	// routes file does not declare its kind; such an event is routed once
+	// a routes file declares it.
+	`ALTER TABLE event_routes ADD COLUMN note TEXT NOT NULL DEFAULT ''`,
 }
 
 // openDB opens dir/gw.db, creating it 0600 (P7), and migrates it to the

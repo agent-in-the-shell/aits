@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -156,6 +157,12 @@ type status struct {
 	Duplicates     int    `json:"duplicates"`
 	LastIngestedAt string `json:"last_ingested_at"`
 	SchemaVersion  int    `json:"schema_version"`
+	Undeclared     int    `json:"undeclared"`
+	UndeclaredKind []struct {
+		Kind      string `json:"kind"`
+		Events    int    `json:"events"`
+		LastPutAt string `json:"last_put_at"`
+	} `json:"undeclared_kinds"`
 }
 
 type putResult struct {
@@ -250,8 +257,8 @@ func TestAcceptance(t *testing.T) {
 	if r.Kind != "report.ready" || r.SourceID != "2026-11-21-am" {
 		t.Errorf("put result %+v", r)
 	}
-	want := status{Status: "ok", Spooled: 1, SchemaVersion: 6}
-	if st := h.status(); st != want {
+	want := status{Status: "ok", Spooled: 1, SchemaVersion: 7}
+	if st := h.status(); !reflect.DeepEqual(st, want) {
 		t.Errorf("status before serve = %+v, want %+v", st, want)
 	}
 
@@ -288,7 +295,7 @@ func TestPutText(t *testing.T) {
 		t.Fatalf("put: code=%d stdout=%q stderr=%q", out.code, out.stdout, out.stderr)
 	}
 	out = h.run("status")
-	for _, line := range []string{"serving: false", "spooled: 1", "rejected: 0", "events: 0", "duplicates: 0", "last_ingested_at: ", "schema_version: 6"} {
+	for _, line := range []string{"serving: false", "spooled: 1", "rejected: 0", "events: 0", "duplicates: 0", "last_ingested_at: ", "schema_version: 7"} {
 		if !strings.Contains(out.stdout, line+"\n") {
 			t.Errorf("status text lacks %q: %q", line, out.stdout)
 		}

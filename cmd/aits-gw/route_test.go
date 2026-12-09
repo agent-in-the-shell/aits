@@ -18,6 +18,11 @@ type routeEntry struct {
 	Actual    string   `json:"actual"`
 }
 
+type kindEntry struct {
+	Kind     string `json:"kind"`
+	SourceID string `json:"source_id"`
+}
+
 type routeResult struct {
 	Status     string       `json:"status"`
 	Events     int          `json:"events"`
@@ -25,6 +30,7 @@ type routeResult struct {
 	Mismatched []routeEntry `json:"mismatched"`
 	Unrouted   []string     `json:"unrouted"`
 	Unknown    []string     `json:"unknown"`
+	Undeclared []kindEntry  `json:"undeclared"`
 }
 
 // routesFile writes a routes file shaped like the one a super-agent would
@@ -148,6 +154,7 @@ func TestRoutes(t *testing.T) {
 		Mismatched: []routeEntry{{SourceID: id(t, main, "report.json"), Routed: "lead-a", Rule: 5, Actual: "super-agent"}},
 		Unrouted:   []string{},
 		Unknown:    []string{id(t, main, "gone.json")},
+		Undeclared: []kindEntry{},
 	}
 	if !reflect.DeepEqual(res, wantRes) {
 		t.Errorf("route check = %+v\nwant %+v", res, wantRes)
@@ -180,7 +187,7 @@ func TestRoutesInvalid(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
 		"not json":       `{`,
-		"version":        `{"version":2,"rules":[{"route":"a"}]}`,
+		"version":        `{"version":3,"rules":[{"route":"a"}]}`,
 		"no rules":       `{"version":1,"rules":[]}`,
 		"unknown field":  `{"version":1,"rules":[{"route":"a","when":"x"}]}`,
 		"bad route":      `{"version":1,"rules":[{"route":"A b"}]}`,
@@ -188,6 +195,13 @@ func TestRoutesInvalid(t *testing.T) {
 		"glob alone":     `{"version":1,"rules":[{"route":"a","glob":["x*"]}]}`,
 		"glob class":     `{"version":1,"rules":[{"route":"a","field":["name"],"glob":["[ab]*"]}]}`,
 		"group":          `{"version":1,"rules":[{"route":"a","group":"g"}]}`,
+		"v1 kinds":       `{"version":1,"kinds":{"pr.merged":{}},"rules":[{"route":"a"}]}`,
+		"v1 event":       `{"version":1,"rules":[{"route":"a","event":["inbox.file"]}]}`,
+		"kind inbox":     `{"version":2,"kinds":{"inbox.file":{}},"rules":[{"route":"a"}]}`,
+		"kind decision":  `{"version":2,"kinds":{"decision.answered":{}},"rules":[{"route":"a"}]}`,
+		"kind name":      `{"version":2,"kinds":{"Pr Merged":{}},"rules":[{"route":"a"}]}`,
+		"event unknown":  `{"version":2,"kinds":{"pr.merged":{}},"rules":[{"route":"a","event":["pane.done"]}]}`,
+		"kind field":     `{"version":2,"kinds":{"pr.merged":{"ttl":"1h"}},"rules":[{"route":"a"}]}`,
 	} {
 		path := filepath.Join(t.TempDir(), "routes.json")
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
@@ -255,5 +269,83 @@ func TestRoutesReload(t *testing.T) {
 	}
 	if r := routeOf("a.json"); r != "first" {
 		t.Errorf("a.json route changed to %q", r)
+	}
+}
+
+// TestKinds runs #190: a version 2 routes file routes the kinds it
+// declares, matching the event kind and payload fields, and records any
+// other kind with no route or delivery (fail closed), reported by status
+// and route check, until a routes file declares it.
+func TestKinds(t *testing.T) {
+	h := newHome(t)
+	in := t.TempDir()
+	path := filepath.Join(t.TempDir(), "routes.json")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path+".tmp", []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".tmp", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"version":2,"kinds":{"pane.done":{}},"rules":[
+		{"route":"lead-a","event":["pane.done"],"field":["workspace"],"glob":["ws-a"]},
+		{"route":"lead-b","inbox":"` + realDir(t, in) + `"},
+		{"route":"super-agent"}]}`)
+	for _, args := range [][]string{
+		{"pane.done", "--source-id", "p1", "workspace=ws-a"},
+		{"pane.done", "--source-id", "p2", "workspace=ws-b", "inbox=" + realDir(t, in)}, // inbox rules never match other kinds
+		{"pr.merged", "--source-id", "r1", "repo=x"},
+	} {
+		h.put(args...)
+	}
+	s := h.serve("--routes", path)
+	routeOf := func(sourceID string) string {
+		var r, note string
+		if err := h.db().QueryRow("SELECT r.route, r.note FROM events e JOIN event_routes r ON r.event_id = e.id WHERE e.source_id = ?", sourceID).Scan(&r, &note); err != nil {
+			return "?"
+		}
+		return r + "/" + note
+	}
+	eventually(t, "the events routed", func() bool {
+		return routeOf("p1") != "?" && routeOf("p2") != "?" && routeOf("r1") != "?"
+	})
+	for id, want := range map[string]string{"p1": "lead-a/", "p2": "super-agent/", "r1": "/undeclared"} {
+		if got := routeOf(id); got != want {
+			t.Errorf("%s routed %q, want %q", id, got, want)
+		}
+	}
+	q := h.queue("")
+	if q.counts("lead-a") != [3]int{1, 0, 0} || q.counts("super-agent") != [3]int{1, 0, 0} || len(q.Routes) != 2 {
+		t.Errorf("queue = %+v, want one delivery each to lead-a and super-agent, none for pr.merged", q.Routes)
+	}
+	st := h.status()
+	if st.Undeclared != 1 || len(st.UndeclaredKind) != 1 || st.UndeclaredKind[0].Kind != "pr.merged" || st.UndeclaredKind[0].Events != 1 {
+		t.Errorf("status = %+v, want pr.merged undeclared once", st)
+	}
+	res := routeCheck(t, h, path, "--inbox", in)
+	if res.Status != "mismatch" || len(res.Undeclared) != 1 || res.Undeclared[0] != (kindEntry{"pr.merged", "r1"}) {
+		t.Errorf("route check = %+v, want pr.merged undeclared", res)
+	}
+
+	// Declared now: routed once, delivered.
+	write(`{"version":2,"kinds":{"pane.done":{},"pr.merged":{}},"rules":[{"route":"projects","event":["pr.merged"]},{"route":"super-agent"}]}`)
+	eventually(t, "pr.merged routed", func() bool { return routeOf("r1") == "projects/" })
+	if q := h.queue("projects"); q.counts("projects") != [3]int{1, 0, 0} {
+		t.Errorf("queue projects = %+v", q.Routes)
+	}
+	if st := h.status(); st.Undeclared != 0 || len(st.UndeclaredKind) != 0 {
+		t.Errorf("status after declaring = %+v", st)
+	}
+	if got := routeOf("p1"); got != "lead-a/" {
+		t.Errorf("p1 rerouted to %q; a recorded route must stay", got)
+	}
+	if out := s.stop(t); out.code != 0 || out.stderr != "" {
+		t.Errorf("serve: code=%d stdout=%q stderr=%q", out.code, out.stdout, out.stderr)
+	}
+	text := h.run("status")
+	if !strings.Contains(text.stdout, "undeclared: 0\n") {
+		t.Errorf("text status = %q", text.stdout)
 	}
 }

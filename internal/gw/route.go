@@ -17,12 +17,18 @@ import (
 	"github.com/agent-in-the-shell/aits/internal/store"
 )
 
-// Routes is a routes file (#184): which route each inbox.file event goes to.
-// aits-gw only reads it; the program that owns the routes writes it, so
-// aits-gw knows nothing of how they are kept (P15(4)). Stage 1 step 1 only
-// computes and records routes: nothing is queued or delivered.
+// Routes is a routes file (#184): which route each event goes to. aits-gw
+// only reads it; the program that owns the routes writes it, so aits-gw
+// knows nothing of how they are kept (P15(4)). Version 1 routes inbox.file
+// events only. Version 2 (#190) also declares the other kinds it routes,
+// such as the events of producers that put them with "event put"; an event
+// of a kind it does not declare is recorded but never routed or queued
+// (fail closed), and status and route check report it.
 type Routes struct {
 	Version int `json:"version"`
+	// Kinds declares the event kinds besides inbox.file that may be routed
+	// (version 2).
+	Kinds map[string]KindSpec `json:"kinds,omitempty"`
 	// Rules are tried in order; the first that matches gives the route.
 	Rules []Rule `json:"rules"`
 	// Ambiguous is the route of an event that rules of one group send to
@@ -34,13 +40,20 @@ type Routes struct {
 	DoneDir string `json:"done_dir,omitempty"`
 }
 
-// Rule matches an inbox.file event. Every condition given must hold; a rule
-// with none matches every event.
+// KindSpec is what a routes file says of a declared kind.
+type KindSpec struct{}
+
+// Rule matches an event. Every condition given must hold; a rule with none
+// matches every event. Fields are the strings of an inbox.file event's file
+// (a JSON object), and the payload of any other event.
 type Rule struct {
 	Route string `json:"route"`
-	// Inbox matches an event whose file was first seen in this --inbox DIR.
+	// Event matches the event's kind (version 2).
+	Event []string `json:"event,omitempty"`
+	// Inbox matches an inbox.file event whose file was first seen in this
+	// --inbox DIR; never another kind.
 	Inbox string `json:"inbox,omitempty"`
-	// Kind matches the "kind" string of the file's JSON object.
+	// Kind matches the "kind" field.
 	Kind []string `json:"kind,omitempty"`
 	// Field and Glob match the first of the file's Field strings that is not
 	// empty against the globs: '*' is any run of characters, '?' any one.
@@ -92,8 +105,19 @@ func parseRoutes(path string, b []byte) (*Routes, error) {
 	if err := dec.Decode(&r); err != nil {
 		return nil, bad("%v", err)
 	}
-	if r.Version != 1 {
-		return nil, bad("version is %d; this aits-gw reads version 1", r.Version)
+	if r.Version != 1 && r.Version != 2 {
+		return nil, bad("version is %d; this aits-gw reads versions 1 and 2", r.Version)
+	}
+	if r.Version == 1 && r.Kinds != nil {
+		return nil, bad("kinds needs version 2")
+	}
+	for k := range r.Kinds {
+		if why := validName(k); why != "" {
+			return nil, bad("kind %q %s", k, why)
+		}
+		if k == inboxKind || strings.HasPrefix(k, decisionKind) {
+			return nil, bad("kind %q is aits-gw's own: inbox.file is always routed, decision.* never", k)
+		}
 	}
 	if len(r.Rules) == 0 {
 		return nil, bad("has no rules")
@@ -108,6 +132,14 @@ func parseRoutes(path string, b []byte) (*Routes, error) {
 		rule := &r.Rules[i]
 		if why := validName(rule.Route); why != "" {
 			return nil, bad("rule %d: route %q %s", i+1, rule.Route, why)
+		}
+		if len(rule.Event) > 0 && r.Version == 1 {
+			return nil, bad("rule %d: event needs version 2", i+1)
+		}
+		for _, k := range rule.Event {
+			if !r.declared(k) {
+				return nil, bad("rule %d: event %q is not inbox.file or a declared kind", i+1, k)
+			}
 		}
 		if rule.Inbox != "" && !filepath.IsAbs(rule.Inbox) {
 			return nil, bad("rule %d: inbox %q is not absolute", i+1, rule.Inbox)
@@ -165,8 +197,22 @@ func fileFields(payload map[string]string) map[string]string {
 	return fields
 }
 
-func (rule *Rule) match(inbox string, fields map[string]string) bool {
-	if rule.Inbox != "" && rule.Inbox != inbox {
+// declared reports whether r routes events of kind: inbox.file always, and
+// in version 2 the kinds it declares.
+func (r *Routes) declared(kind string) bool {
+	_, ok := r.Kinds[kind]
+	return kind == inboxKind || ok
+}
+
+// routable reports whether aits-gw ever routes events of kind by a routes
+// file: decision events go straight to their executor.
+func routable(kind string) bool { return !strings.HasPrefix(kind, decisionKind) }
+
+func (rule *Rule) match(kind, inbox string, fields map[string]string) bool {
+	if len(rule.Event) > 0 && !slices.Contains(rule.Event, kind) {
+		return false
+	}
+	if rule.Inbox != "" && (kind != inboxKind || rule.Inbox != inbox) {
 		return false
 	}
 	if len(rule.Kind) > 0 && !slices.Contains(rule.Kind, fields["kind"]) {
@@ -186,12 +232,16 @@ func (rule *Rule) match(inbox string, fields map[string]string) bool {
 	return true
 }
 
-// route returns where the inbox.file event with this payload goes.
-func (r *Routes) route(payload map[string]string) routed {
-	fields := fileFields(payload)
+// route returns where an event of kind with this payload goes; the caller
+// checks that kind is declared.
+func (r *Routes) route(kind string, payload map[string]string) routed {
+	fields, inbox := payload, ""
+	if kind == inboxKind {
+		fields, inbox = fileFields(payload), payload["inbox"]
+	}
 	for i := range r.Rules {
 		rule := &r.Rules[i]
-		if !rule.match(payload["inbox"], fields) {
+		if !rule.match(kind, inbox, fields) {
 			continue
 		}
 		if rule.Group == "" {
@@ -199,7 +249,7 @@ func (r *Routes) route(payload map[string]string) routed {
 		}
 		var to []string
 		for j := range r.Rules {
-			if o := &r.Rules[j]; o.Group == rule.Group && !slices.Contains(to, o.Route) && o.match(payload["inbox"], fields) {
+			if o := &r.Rules[j]; o.Group == rule.Group && !slices.Contains(to, o.Route) && o.match(kind, inbox, fields) {
 				to = append(to, o.Route)
 			}
 		}
@@ -242,33 +292,50 @@ func (f *routesFile) refresh(stderr io.Writer) {
 	f.routes, f.mtime, f.size, f.reported = r, fi.ModTime(), fi.Size(), false
 }
 
-// recordRoutes records the route of every inbox.file event that has none,
-// and returns how many it recorded. Routes recorded stay as they were when
-// the rules change: each is where the event went then.
+// undeclared is the note of an event recorded with no route because its
+// kind was not declared; it is routed once a routes file declares it.
+const undeclared = "undeclared"
+
+// recordRoutes records the route of every event that has none, and of every
+// event noted undeclared whose kind is now declared, and returns how many
+// it recorded. With a version 1 file, only inbox.file events are routed;
+// with version 2, an event of a kind it does not declare is recorded as
+// undeclared, with no route and no delivery. Routes recorded stay as they
+// were when the rules change: each is where the event went then.
 func recordRoutes(ctx context.Context, db *sql.DB, r *Routes, now time.Time) (int, error) {
-	rows, err := db.QueryContext(ctx, `SELECT e.id, e.payload FROM events e
+	rows, err := db.QueryContext(ctx, `SELECT e.id, e.kind, e.payload, COALESCE(r.note, '') FROM events e
 		LEFT JOIN event_routes r ON r.event_id = e.id
-		WHERE e.kind = ? AND r.event_id IS NULL`, inboxKind)
+		WHERE (r.event_id IS NULL OR r.note = ?) AND (? = 2 OR e.kind = ?)`, undeclared, r.Version, inboxKind)
 	if err != nil {
 		return 0, err
 	}
 	type todo struct {
-		id string
-		to routed
+		id   string
+		to   routed
+		note string
 	}
 	var list []todo
 	for rows.Next() {
-		var id, raw string
-		if err := rows.Scan(&id, &raw); err != nil {
+		var id, kind, raw, note string
+		if err := rows.Scan(&id, &kind, &raw, &note); err != nil {
 			rows.Close()
 			return 0, err
+		}
+		if !routable(kind) {
+			continue
+		}
+		if !r.declared(kind) {
+			if note != undeclared {
+				list = append(list, todo{id, routed{}, undeclared})
+			}
+			continue
 		}
 		var payload map[string]string
 		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("event %s: %w", id, err)
 		}
-		list = append(list, todo{id, r.route(payload)})
+		list = append(list, todo{id, r.route(kind, payload), ""})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -283,14 +350,22 @@ func recordRoutes(ctx context.Context, db *sql.DB, r *Routes, now time.Time) (in
 				return 0, err
 			}
 		}
-		_, err := db.ExecContext(ctx, `INSERT INTO event_routes (event_id, route, rule, ambiguous, routed_at)
-			VALUES (?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING`,
-			t.id, t.to.Route, t.to.Rule, strings.Join(t.to.Ambiguous, " "), at)
+		_, err := db.ExecContext(ctx, `INSERT INTO event_routes (event_id, route, rule, ambiguous, routed_at, note)
+			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (event_id) DO UPDATE SET route = excluded.route, rule = excluded.rule,
+			ambiguous = excluded.ambiguous, routed_at = excluded.routed_at, note = excluded.note
+			WHERE event_routes.note = ?`,
+			t.id, t.to.Route, t.to.Rule, strings.Join(t.to.Ambiguous, " "), at, t.note, undeclared)
 		if err != nil {
 			return 0, err
 		}
 	}
 	return len(list), nil
+}
+
+// kindEntry is an event named by its kind and source id.
+type kindEntry struct {
+	Kind     string `json:"kind"`
+	SourceID string `json:"source_id"`
 }
 
 // routeEntry is one event in a list of route check.
@@ -310,6 +385,7 @@ type routeResult struct {
 	Mismatched []routeEntry `json:"mismatched"`
 	Unrouted   []string     `json:"unrouted"`
 	Unknown    []string     `json:"unknown"`
+	Undeclared []kindEntry  `json:"undeclared"`
 }
 
 // routeCheck routes every inbox.file event put at or after since with r,
@@ -320,7 +396,7 @@ type routeResult struct {
 // names, is unknown: listed, but not a mismatch, since nothing shows where
 // it went. It reads dirs and the database and writes nothing.
 func routeCheck(ctx context.Context, environ []string, r *Routes, dirs []string, since time.Time, now time.Time) (routeResult, error) {
-	res := routeResult{Status: "ok", Mismatched: []routeEntry{}, Unrouted: []string{}, Unknown: []string{}}
+	res := routeResult{Status: "ok", Mismatched: []routeEntry{}, Unrouted: []string{}, Unknown: []string{}, Undeclared: []kindEntry{}}
 	inboxRoute := map[string]string{}
 	for _, rule := range r.Rules {
 		if rule.Inbox != "" && len(rule.Kind) == 0 && len(rule.Field) == 0 {
@@ -371,7 +447,7 @@ func routeCheck(ctx context.Context, environ []string, r *Routes, dirs []string,
 			payload["inbox"] = dirs[0]
 		}
 		res.Events++
-		to := r.route(payload)
+		to := r.route(inboxKind, payload)
 		if to.Route == "" {
 			res.Unrouted = append(res.Unrouted, id)
 			continue
@@ -407,7 +483,30 @@ func routeCheck(ctx context.Context, environ []string, r *Routes, dirs []string,
 	if err := rows.Err(); err != nil {
 		return res, err
 	}
-	if len(res.Mismatched)+len(res.Unrouted) > 0 {
+	// Events of kinds r does not declare: never routed (fail closed).
+	if r.Version == 2 {
+		rows, err := db.QueryContext(ctx, "SELECT kind, source_id, put_at FROM events WHERE kind != ? ORDER BY kind, source_id", inboxKind)
+		if err != nil {
+			return res, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var kind, sourceID, putAt string
+			if err := rows.Scan(&kind, &sourceID, &putAt); err != nil {
+				return res, err
+			}
+			if t, err := time.Parse(time.RFC3339Nano, putAt); err == nil && t.Before(since) {
+				continue
+			}
+			if routable(kind) && !r.declared(kind) {
+				res.Undeclared = append(res.Undeclared, kindEntry{kind, sourceID})
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return res, err
+		}
+	}
+	if len(res.Mismatched)+len(res.Unrouted)+len(res.Undeclared) > 0 {
 		res.Status = "mismatch"
 	}
 	return res, nil
