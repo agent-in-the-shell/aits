@@ -173,6 +173,9 @@ func serve(ctx context.Context, p paths, inboxDirs []string, routesPath string, 
 				if _, err := recordRoutes(ctx, db, routes.routes, time.Now()); err != nil && ctx.Err() == nil {
 					return total, err
 				}
+				if _, err := expireDeliveries(ctx, db, routes.routes, time.Now()); err != nil && ctx.Err() == nil {
+					return total, err
+				}
 				if in != nil {
 					if _, err := settleDeliveries(ctx, db, in.dirs, routes.routes.DoneDir, time.Now()); err != nil && ctx.Err() == nil {
 						return total, err

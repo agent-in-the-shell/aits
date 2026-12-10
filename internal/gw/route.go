@@ -41,7 +41,14 @@ type Routes struct {
 }
 
 // KindSpec is what a routes file says of a declared kind.
-type KindSpec struct{}
+type KindSpec struct {
+	// ExpireAfter acks a delivery of this kind that waited this long with
+	// nobody claiming it (acked_how expired): events of a kind that only
+	// matter while someone waits for them, such as a pane stopping (#194).
+	ExpireAfter string `json:"expire_after,omitempty"`
+
+	expireAfter time.Duration
+}
 
 // Rule matches an event. Every condition given must hold; a rule with none
 // matches every event. Fields are the strings of an inbox.file event's file
@@ -117,6 +124,14 @@ func parseRoutes(path string, b []byte) (*Routes, error) {
 		}
 		if k == inboxKind || strings.HasPrefix(k, decisionKind) {
 			return nil, bad("kind %q is aits-gw's own: inbox.file is always routed, decision.* never", k)
+		}
+		if spec := r.Kinds[k]; spec.ExpireAfter != "" {
+			d, err := time.ParseDuration(spec.ExpireAfter)
+			if err != nil || d <= 0 {
+				return nil, bad("kind %s: expire_after %q is not a positive duration such as 24h", k, spec.ExpireAfter)
+			}
+			spec.expireAfter = d
+			r.Kinds[k] = spec
 		}
 	}
 	if len(r.Rules) == 0 {

@@ -18,7 +18,7 @@ type listedEvent struct {
 	ID         string            `json:"id"`
 	Kind       string            `json:"kind"`
 	SourceID   string            `json:"source_id"`
-	Payload    map[string]string `json:"payload"`
+	Payload    map[string]string `json:"payload,omitempty"`
 	PutAt      string            `json:"put_at"`
 	IngestedAt string            `json:"ingested_at"`
 	Seen       int               `json:"seen"`
