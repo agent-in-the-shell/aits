@@ -432,7 +432,7 @@ writes nothing; the routes serve recorded are not used, so a new FILE can be
 tried on past events.
 
 The routes file (JSON; unknown fields are invalid):
-  {"version":1|2, "kinds":{KIND:{}...},
+  {"version":1|2, "kinds":{KIND:{"expire_after":DURATION}...},
    "rules":[{"route":R, "event":[KIND...], "inbox":DIR, "kind":[K...],
              "field":[F...], "glob":[G...], "group":NAME}...],
    "ambiguous":R, "done_dir":NAME}
@@ -441,7 +441,10 @@ The routes file (JSON; unknown fields are invalid):
   put"; an event of any other kind is recorded but never routed or queued
   (fail closed): status counts it as undeclared and check lists it. It is
   routed once a routes file declares its kind. decision.* events go to
-  their executor and are never routed by a file.
+  their executor and are never routed by a file. expire_after (optional,
+  e.g. 24h): serve acks a delivery of the kind that waited that long with
+  nobody claiming it (acked_how expired), for events that only matter while
+  someone waits for them.
   Rules are tried in order and the first that matches gives the route.
   Every condition a rule gives must hold; a rule with none matches all.
   Fields are the strings of an inbox.file event's file (a JSON object), and

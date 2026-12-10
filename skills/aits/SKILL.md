@@ -589,7 +589,11 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   `aits-gw ack DELIVERY [--evidence KEY=VALUE]` (status `acked`; a route
   rule may require evidence, else `missing_evidence`), or `aits-gw release
   DELIVERY --reason TEXT` (status `released`) to put it back. A lease
-  that runs out puts it back too. `aits-gw queue [--route R] --json` shows
+  that runs out puts it back too. On a shared route, `--where KEY=VALUE`
+  (repeatable) on `wait` and `queue` keeps only deliveries whose event
+  payload matches, e.g. `--where pane=w1`; a kind with `expire_after` in the
+  routes file is acked `expired` when nobody claims it in time.
+  `aits-gw queue [--route R] --json` shows
   what waits and for how long. serve acks a delivery itself when the inbox's
   consumer files, moves or removes its file, so do not ack those.
 - Decisions that wait for the user live in gw, not only in a conversation

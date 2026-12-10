@@ -122,12 +122,13 @@ func immediate(ctx context.Context, db *sql.DB, fn func(*sql.Conn) error) error 
 
 // claim takes the oldest delivery of route that is queued or whose lease ran
 // out, for lease; nil if there is none.
-func claim(ctx context.Context, db *sql.DB, route string, lease time.Duration, now time.Time) (*delivery, error) {
+func claim(ctx context.Context, db *sql.DB, route string, where map[string]string, lease time.Duration, now time.Time) (*delivery, error) {
 	var d *delivery
 	err := immediate(ctx, db, func(c *sql.Conn) error {
+		cond, args := whereSQL(where)
 		row := c.QueryRowContext(ctx, `SELECT `+deliveryColumns+` FROM deliveries d JOIN events e ON e.id = d.event_id
-			WHERE d.route = ? AND (d.state = 'queued' OR d.state = 'claimed' AND d.lease_until < ?)
-			ORDER BY d.queued_at, d.id LIMIT 1`, route, ts(now))
+			WHERE d.route = ? AND (d.state = 'queued' OR d.state = 'claimed' AND d.lease_until < ?)`+cond+`
+			ORDER BY d.queued_at, d.id LIMIT 1`, append([]any{route, ts(now)}, args...)...)
 		var err error
 		if d, err = scanDelivery(row, true); errors.Is(err, sql.ErrNoRows) {
 			d = nil
@@ -228,10 +229,12 @@ type queueResult struct {
 // readQueue counts the open deliveries of every route, or of route, and
 // lists those of route. A claim whose lease ran out waits again, so it
 // counts as lease_expired and its queued_at in the oldest wait.
-func readQueue(ctx context.Context, db *sql.DB, route string, now time.Time) (queueResult, error) {
+func readQueue(ctx context.Context, db *sql.DB, route string, where map[string]string, now time.Time) (queueResult, error) {
 	res := queueResult{Status: "ok", Routes: []routeQueue{}}
+	cond, args := whereSQL(where)
 	rows, err := db.QueryContext(ctx, `SELECT `+deliveryColumns+` FROM deliveries d JOIN events e ON e.id = d.event_id
-		WHERE d.state != 'acked' AND (? = '' OR d.route = ?) ORDER BY d.route, d.queued_at, d.id`, route, route)
+		WHERE d.state != 'acked' AND (? = '' OR d.route = ?)`+cond+` ORDER BY d.route, d.queued_at, d.id`,
+		append([]any{route, route}, args...)...)
 	if err != nil {
 		return res, err
 	}
@@ -355,6 +358,45 @@ func settleDeliveries(ctx context.Context, db *sql.DB, dirs []string, doneDir st
 		if k, _ := res.RowsAffected(); k > 0 {
 			n++
 		}
+	}
+	return n, nil
+}
+
+// whereSQL is the condition that the payload of event e has every KEY=VALUE
+// of where (#194); keys are valid names, quoted in the JSON path.
+func whereSQL(where map[string]string) (string, []any) {
+	keys := make([]string, 0, len(where))
+	for k := range where {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var b strings.Builder
+	var args []any
+	for _, k := range keys {
+		b.WriteString(" AND json_extract(e.payload, ?) = ?")
+		args = append(args, `$."`+k+`"`, where[k])
+	}
+	return b.String(), args
+}
+
+// expireDeliveries acks, as expired, each delivery of a kind with an
+// expire_after in r that waited longer than that unclaimed (queued, or
+// claimed with a lease that ran out): nobody took it (#194). It returns how
+// many it acked.
+func expireDeliveries(ctx context.Context, db *sql.DB, r *Routes, now time.Time) (int, error) {
+	n := 0
+	for kind, spec := range r.Kinds {
+		if spec.expireAfter == 0 {
+			continue
+		}
+		res, err := db.ExecContext(ctx, `UPDATE deliveries SET state = 'acked', acked_at = ?, acked_how = 'expired', lease_until = ''
+			WHERE state != 'acked' AND NOT (state = 'claimed' AND lease_until >= ?) AND queued_at < ?
+			AND event_id IN (SELECT id FROM events WHERE kind = ?)`, ts(now), ts(now), ts(now.Add(-spec.expireAfter)), kind)
+		if err != nil {
+			return n, err
+		}
+		k, _ := res.RowsAffected()
+		n += int(k)
 	}
 	return n, nil
 }

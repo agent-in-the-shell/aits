@@ -222,7 +222,7 @@ writes nothing; the routes serve recorded are not used, so a new FILE can be
 tried on past events.
 
 The routes file (JSON; unknown fields are invalid):
-  {"version":1|2, "kinds":{KIND:{}...},
+  {"version":1|2, "kinds":{KIND:{"expire_after":DURATION}...},
    "rules":[{"route":R, "event":[KIND...], "inbox":DIR, "kind":[K...],
              "field":[F...], "glob":[G...], "group":NAME}...],
    "ambiguous":R, "done_dir":NAME}
@@ -231,7 +231,10 @@ The routes file (JSON; unknown fields are invalid):
   put"; an event of any other kind is recorded but never routed or queued
   (fail closed): status counts it as undeclared and check lists it. It is
   routed once a routes file declares its kind. decision.* events go to
-  their executor and are never routed by a file.
+  their executor and are never routed by a file. expire_after (optional,
+  e.g. 24h): serve acks a delivery of the kind that waited that long with
+  nobody claiming it (acked_how expired), for events that only matter while
+  someone waits for them.
   Rules are tried in order and the first that matches gives the route.
   Every condition a rule gives must hold; a rule with none matches all.
   Fields are the strings of an inbox.file event's file (a JSON object), and
@@ -415,17 +418,23 @@ Flags:
   --lease DURATION    Claim it for DURATION. (default 30m0s)
   --route ROUTE       Claim deliveries of ROUTE; required.
   --timeout DURATION  Give up after DURATION; 0 waits until stopped. (default 0s)
+  --where KEY=VALUE   Only deliveries whose event payload has KEY=VALUE, e.g. pane=w1. Repeatable.
 
 wait takes the oldest delivery of --route that is queued, or claimed with
 a lease that ran out, claims it for --lease and prints it with its event,
-then exits; run it again for the next. Each inbox.file event that serve
+then exits; run it again for the next. With --where KEY=VALUE (repeatable)
+it takes only deliveries whose event payload has each KEY equal to VALUE,
+such as the one pane it waits for (pane=w1) among a shared route's events;
+the others stay queued for their own consumers. Each inbox.file event that serve
 --routes routes is one delivery (stage 1, #186). Nothing else is delivered:
 aits-gw does not run anything or change any inbox.
 
 A claimed delivery is the caller's until its lease runs out: "aits-gw ack"
 when it is handled, "aits-gw release" to put it back at once. A delivery
 whose file the inbox's consumer files under the routes file's done_dir,
-moves to another inbox or removes is acked by serve (done, moved, gone), so
+moves to another inbox or removes is acked by serve (done, moved, gone), as
+is one of a kind with expire_after in the routes file that nobody claimed
+in time (expired), so
 a consumer that still handles the files itself and one that uses wait can
 share an inbox.
 
@@ -437,7 +446,7 @@ Output (--json): {"status":"delivered", the fields of DELIVERY,
 DELIVERY is:
   {"delivery":"d-…","route":R,"state":"queued|claimed|acked",
    "queued_at":T,"lease_until":T,"claims":N,"released":"T REASON",
-   "requires":{KEY:TEXT},"acked_at":T,"acked_how":"ack|done|moved|gone",
+   "requires":{KEY:TEXT},"acked_at":T,"acked_how":"ack|done|moved|gone|expired",
    "source_id":…}
   T is a UTC time, 2006-01-02T15:04:05.000000000Z. claims counts the times
   it was claimed; released is the last release, if any.
@@ -516,11 +525,13 @@ Usage: aits-gw queue [flags]
 Show the open deliveries of each route.
 
 Flags:
-  --json         Print the result, or the error, as JSON on stdout.
-  --route ROUTE  Only ROUTE, listing its deliveries.
+  --json             Print the result, or the error, as JSON on stdout.
+  --route ROUTE      Only ROUTE, listing its deliveries.
+  --where KEY=VALUE  Only deliveries whose event payload has KEY=VALUE. Repeatable.
 
 queue counts the deliveries of each route that are not acked, and with
---route also lists them, oldest first. A claim whose lease ran out waits
+--route also lists them, oldest first. --where KEY=VALUE (repeatable)
+counts only those whose event payload has KEY equal to VALUE. A claim whose lease ran out waits
 again: it counts as lease_expired, and its queued_at is in the oldest wait.
 
 Output (--json):
