@@ -15,7 +15,7 @@ import (
 // output rules (P5) through package cli.
 func Root() *cli.Command {
 	return cli.NewRoot("aits-gw", "Record events for agents and scripts, route them and queue them for consumers to claim; aits-gw runs nothing.",
-		&cli.Command{Name: "event", Summary: "Put events.", Children: []*cli.Command{eventPut()}},
+		&cli.Command{Name: "event", Summary: "Put and list events.", Children: []*cli.Command{eventPut(), eventList()}},
 		&cli.Command{Name: "inbox", Summary: "Compare a file inbox with its events.", Children: []*cli.Command{inboxCheck()}},
 		&cli.Command{Name: "route", Summary: "Compare the routes of inbox events with where their files went.", Children: []*cli.Command{routeCheckCommand()}},
 		serveCommand(), statusCommand(), waitCommand(), ackCommand(), releaseCommand(), queueCommand(), decisionGroup())

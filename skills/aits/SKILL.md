@@ -573,6 +573,10 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   as events producers put with `event put`; an event of an undeclared kind
   is recorded but never routed or queued (fail closed): `status` counts it
   as `undeclared` and `route check` lists it.
+- `aits-gw event list [--kind K] [--kind-prefix P] [--where KEY=VALUE]
+  [--since D] [--limit N] [--no-payload] --json` lists recorded events,
+  oldest first, with `seen` and `route`; `truncated` says more matched. A
+  producer reconciles what it put through it, never by reading gw.db.
 - `aits-gw route check --routes FILE --inbox DIR... [--since 168h] --json`
   routes the recorded events with FILE and compares each route with where
   its file went: `matched`, `mismatched` (`routed` and `actual`),

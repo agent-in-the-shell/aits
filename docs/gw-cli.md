@@ -11,7 +11,7 @@ Usage: aits-gw COMMAND
 Record events for agents and scripts, route them and queue them for consumers to claim; aits-gw runs nothing.
 
 Commands:
-  event     Put events.
+  event     Put and list events.
   inbox     Compare a file inbox with its events.
   route     Compare the routes of inbox events with where their files went.
   serve     Record spooled events in the database until stopped.
@@ -33,10 +33,11 @@ Errors: unknown_command, unknown_flag (exit 2).
 ```text
 Usage: aits-gw event COMMAND
 
-Put events.
+Put and list events.
 
 Commands:
-  put  Spool one event; aits-gw serve need not be running.
+  put   Spool one event; aits-gw serve need not be running.
+  list  List recorded events, oldest first.
 
 Run 'aits-gw event COMMAND --help' for details.
 
@@ -73,6 +74,49 @@ Exit codes:
   2  Usage error or invalid input.
 
 Errors: unknown_flag, invalid_input (exit 2); store (exit 1).
+```
+
+## aits-gw event list
+
+```text
+Usage: aits-gw event list [flags]
+
+List recorded events, oldest first.
+
+Flags:
+  --json                Print the result, or the error, as JSON on stdout.
+  --kind KIND           Only events of KIND. Repeatable.
+  --kind-prefix PREFIX  Only kinds starting with PREFIX, e.g. pane.
+  --limit N             Print at most N events. (default 1000)
+  --no-payload          Leave out each event's payload.
+  --since DURATION      Only events put in the last DURATION; 0 is all. (default 0s)
+  --where KEY=VALUE     Only events whose payload has KEY=VALUE. Repeatable.
+
+list prints the events gw.db holds, oldest put first, with their route.
+A producer reconciles what it put with what aits-gw recorded through it,
+never by reading gw.db, whose schema is aits-gw's own (P7).
+
+--kind (repeatable) keeps those kinds; --kind-prefix keeps kinds that start
+with it; --where KEY=VALUE (repeatable) keeps events whose payload has KEY
+equal to VALUE; --since keeps events put in the last DURATION. At most
+--limit events are printed; "truncated" says more matched.
+
+Output (--json):
+  {"status":"ok","events":[{"id","kind","source_id","payload":{…},
+   "put_at","ingested_at","seen":N,"route":R,"note":…}...],
+   "truncated":BOOL}
+  seen        puts of this (kind, source_id); seen-1 were duplicates
+  route       the route serve --routes recorded, "" if none
+  note        "undeclared" when the routes file does not declare the kind
+  payload     left out with --no-payload
+Without --json, one line per event: put_at, kind, source_id, route.
+
+Exit codes:
+  0  Printed.
+  1  The database could not be read.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
 ```
 
 ## aits-gw inbox
