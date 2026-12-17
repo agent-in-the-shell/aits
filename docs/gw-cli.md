@@ -16,6 +16,7 @@ Commands:
   route     Compare the routes of inbox events with where their files went.
   serve     Record spooled events in the database until stopped.
   status    Show whether serve is running and what is spooled and recorded.
+  digest    Show what the daily summary needs: untold decisions, results to relay, overdue items, anomalies, escalations.
   wait      Claim the oldest queued delivery of a route, waiting until there is one.
   ack       Mark a delivery handled.
   release   Put a claimed delivery back in its queue.
@@ -303,9 +304,10 @@ Usage: aits-gw serve [flags]
 Record spooled events in the database until stopped.
 
 Flags:
-  --inbox DIR    Also copy the files under DIR, read-only, into inbox.file events. Repeatable.
-  --json         Print the result, or the error, as JSON on stdout.
-  --routes FILE  Also record the route of each inbox.file event from the routes FILE.
+  --inbox DIR           Also copy the files under DIR, read-only, into inbox.file events. Repeatable.
+  --json                Print the result, or the error, as JSON on stdout.
+  --routes FILE         Also record the route of each inbox.file event from the routes FILE.
+  --timer KEY=DURATION  Set an escalation period, KEY=DURATION: escalate, queue, untold or repeat. Repeatable.
 
 serve runs in the foreground and never detaches; run it under a supervisor
 such as launchd or systemd. It reads the spool every 0.5s, records each event
@@ -358,6 +360,20 @@ once recorded is kept when FILE changes. serve reads FILE again when its mtime o
 size changes; a FILE it cannot use at start is invalid_input, and later
 keeps the rules read before, reported once on stderr.
 
+Each poll also turns time into internal events (#202): an item whose
+--remind time came gets an item.reminder delivery to its owner, once; and
+while a reason holds it escalates: an item past its due time ("overdue"),
+a decision untold for --timer untold (default 26h) ("untold"), an answered
+or executing decision past its expiry ("not_closed"), an owner delivery
+queued for --timer queue (default 4h) ("queued"). An escalation tells its
+tiers in turn, one per --timer escalate (default 1h): the owner, the
+super-agent, then the health monitor, as escalation.raised deliveries (the
+health tier is read by "aits-gw digest"); something of the super-agent's,
+or a delivery of gw's own events, starts at the super-agent. Only a change
+of the object (a new version; a delivery claimed) resolves it. At the
+health tier it repeats every --timer repeat (default 24h), 3 times at
+most, then stays in the digest. Escalation clocks pause while serve was
+down for more than a minute.
 SIGTERM, SIGINT or SIGHUP stops it after the event in hand, also while it
 is still starting.
 
@@ -406,6 +422,37 @@ Without --json, one "name: value" line per field.
 Exit codes:
   0  Printed.
   1  The spool or database could not be read.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
+```
+
+## aits-gw digest
+
+```text
+Usage: aits-gw digest [flags]
+
+Show what the daily summary needs: untold decisions, results to relay, overdue items, anomalies, escalations.
+
+Flags:
+  --json  Print the result, or the error, as JSON on stdout.
+
+digest reads, for the super-agent's daily summary (#196 R11): decisions
+untold (the user was not asked yet), items whose result is still to relay
+to the user, open items per owner and the overdue ones, deliveries in
+anomaly, active escalations, and at_user: the escalations at the health
+tier, which the health monitor tells the user of. It reads gw.db and
+changes nothing.
+
+Output (--json): {"status":"ok","untold":[DECISION...],"to_relay":[ITEM...],
+  "overdue":[ITEM...],"open_items":{OWNER:N},"anomalies":[DELIVERY...],
+  "escalations":[ESCALATION...],"at_user":[ESCALATION...]}
+  ESCALATION: {"id","object","reason","tiers":[R...|"health"],"tier":N,
+  "version","started_at","next_at","repeats"}; tier indexes tiers.
+
+Exit codes:
+  0  Printed.
+  1  The database could not be read.
   2  Usage error or invalid input.
 
 Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
