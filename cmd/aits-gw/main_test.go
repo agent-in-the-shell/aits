@@ -257,7 +257,7 @@ func TestAcceptance(t *testing.T) {
 	if r.Kind != "report.ready" || r.SourceID != "2026-11-21-am" {
 		t.Errorf("put result %+v", r)
 	}
-	want := status{Status: "ok", Spooled: 1, SchemaVersion: 7}
+	want := status{Status: "ok", Spooled: 1, SchemaVersion: 12}
 	if st := h.status(); !reflect.DeepEqual(st, want) {
 		t.Errorf("status before serve = %+v, want %+v", st, want)
 	}
@@ -295,7 +295,7 @@ func TestPutText(t *testing.T) {
 		t.Fatalf("put: code=%d stdout=%q stderr=%q", out.code, out.stdout, out.stderr)
 	}
 	out = h.run("status")
-	for _, line := range []string{"serving: false", "spooled: 1", "rejected: 0", "events: 0", "duplicates: 0", "last_ingested_at: ", "schema_version: 7"} {
+	for _, line := range []string{"serving: false", "spooled: 1", "rejected: 0", "events: 0", "duplicates: 0", "last_ingested_at: ", "schema_version: 12"} {
 		if !strings.Contains(out.stdout, line+"\n") {
 			t.Errorf("status text lacks %q: %q", line, out.stdout)
 		}

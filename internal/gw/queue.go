@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/rand/v2"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -29,8 +30,14 @@ func ts(t time.Time) string { return t.UTC().Format(tsFormat) }
 // DefaultLease is how long a claim lasts unless wait is given --lease.
 const DefaultLease = 30 * time.Minute
 
-// queueDelivery puts the delivery of event eventID to route, once.
-func queueDelivery(ctx context.Context, db *sql.DB, eventID, route string, requires map[string]string, at string) error {
+// DefaultOverdue is how long a delivery waits before wait hands it out
+// ahead of urgent ones, unless wait is given --overdue (#197).
+const DefaultOverdue = time.Hour
+
+// queueDelivery puts the delivery of event eventID to route, once: the
+// owner's, queued and named d-EVENT, or an fyi copy, unread and named
+// f-EVENT-ROUTE.
+func queueDelivery(ctx context.Context, db *sql.DB, eventID, route, role string, urgent bool, requires map[string]string, at string) error {
 	if requires == nil {
 		requires = map[string]string{}
 	}
@@ -39,13 +46,18 @@ func queueDelivery(ctx context.Context, db *sql.DB, eventID, route string, requi
 	if err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx, `INSERT INTO deliveries (id, event_id, route, state, requires, queued_at)
-		VALUES (?, ?, ?, 'queued', ?, ?) ON CONFLICT DO NOTHING`, "d-"+eventID, eventID, route, string(req), ts(t))
+	id, state := "d-"+eventID, "queued"
+	if role == roleFYI {
+		id, state = "f-"+eventID+"-"+route, "unread"
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO deliveries (id, event_id, route, role, state, urgent, requires, queued_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, id, eventID, route, role, state, urgent, string(req), ts(t))
 	return err
 }
 
 // errDelivery is a delivery that cannot take the step asked: code is the
-// error code (not_found, not_open, not_claimed, missing_evidence).
+// error code (not_found, not_open, not_claimed, not_owner, stale_version,
+// stale_token, missing_evidence).
 type errDelivery struct{ code, msg string }
 
 func (e errDelivery) Error() string { return e.msg }
@@ -54,7 +66,12 @@ func (e errDelivery) Error() string { return e.msg }
 type delivery struct {
 	ID         string            `json:"delivery"`
 	Route      string            `json:"route"`
+	Role       string            `json:"role"`
 	State      string            `json:"state"`
+	Urgent     bool              `json:"urgent,omitempty"`
+	Version    int               `json:"version"`
+	Token      string            `json:"-"` // printed only to the claimer
+	FollowUp   map[string]string `json:"follow_up,omitempty"`
 	QueuedAt   string            `json:"queued_at"`
 	LeaseUntil string            `json:"lease_until,omitempty"`
 	Claims     int               `json:"claims"`
@@ -75,21 +92,29 @@ type eventView struct {
 	PutAt    string            `json:"put_at"`
 }
 
-const deliveryColumns = `d.id, d.route, d.state, d.queued_at, d.lease_until, d.claims, d.released,
+const deliveryColumns = `d.id, d.route, d.role, d.state, d.urgent, d.version, d.token, d.follow_up,
+	d.queued_at, d.lease_until, d.claims, d.released,
 	d.requires, d.acked_at, d.acked_how, e.id, e.kind, e.source_id, e.payload, e.put_at`
 
 type scanner interface{ Scan(...any) error }
 
 func scanDelivery(row scanner, withEvent bool) (*delivery, error) {
 	var d delivery
-	var req, payload string
+	var req, payload, follow string
 	var e eventView
-	if err := row.Scan(&d.ID, &d.Route, &d.State, &d.QueuedAt, &d.LeaseUntil, &d.Claims, &d.Released,
+	if err := row.Scan(&d.ID, &d.Route, &d.Role, &d.State, &d.Urgent, &d.Version, &d.Token, &follow,
+		&d.QueuedAt, &d.LeaseUntil, &d.Claims, &d.Released,
 		&req, &d.AckedAt, &d.AckedHow, &e.ID, &e.Kind, &e.SourceID, &payload, &e.PutAt); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(req), &d.Requires); err != nil {
 		return nil, fmt.Errorf("delivery %s: %w", d.ID, err)
+	}
+	if err := json.Unmarshal([]byte(follow), &d.FollowUp); err != nil {
+		return nil, fmt.Errorf("delivery %s: %w", d.ID, err)
+	}
+	if len(d.FollowUp) == 0 {
+		d.FollowUp = nil
 	}
 	d.SourceID = e.SourceID
 	if withEvent {
@@ -120,15 +145,20 @@ func immediate(ctx context.Context, db *sql.DB, fn func(*sql.Conn) error) error 
 	return err
 }
 
-// claim takes the oldest delivery of route that is queued or whose lease ran
-// out, for lease; nil if there is none.
-func claim(ctx context.Context, db *sql.DB, route string, where map[string]string, lease time.Duration, now time.Time) (*delivery, error) {
+// claim hands out the next delivery of route for lease; nil if there is
+// none. Candidates are owner deliveries that are queued or whose lease ran
+// out, and unread fyi copies. Those that waited longer than overdue come
+// first, then urgent ones, each oldest first (#197). An owner delivery is
+// claimed with a new token; an fyi copy is read as it is handed out, since
+// nobody acks it.
+func claim(ctx context.Context, db *sql.DB, route string, where map[string]string, lease, overdue time.Duration, now time.Time) (*delivery, error) {
 	var d *delivery
 	err := immediate(ctx, db, func(c *sql.Conn) error {
 		cond, args := whereSQL(where)
 		row := c.QueryRowContext(ctx, `SELECT `+deliveryColumns+` FROM deliveries d JOIN events e ON e.id = d.event_id
-			WHERE d.route = ? AND (d.state = 'queued' OR d.state = 'claimed' AND d.lease_until < ?)`+cond+`
-			ORDER BY d.queued_at, d.id LIMIT 1`, append([]any{route, ts(now)}, args...)...)
+			WHERE d.route = ? AND (d.state IN ('queued', 'unread') OR d.state = 'claimed' AND d.lease_until < ?)`+cond+`
+			ORDER BY d.queued_at < ? DESC, CASE WHEN d.queued_at < ? THEN 0 ELSE d.urgent END DESC, d.queued_at, d.id LIMIT 1`,
+			append(append([]any{route, ts(now)}, args...), ts(now.Add(-overdue)), ts(now.Add(-overdue)))...)
 		var err error
 		if d, err = scanDelivery(row, true); errors.Is(err, sql.ErrNoRows) {
 			d = nil
@@ -136,12 +166,55 @@ func claim(ctx context.Context, db *sql.DB, route string, where map[string]strin
 		} else if err != nil {
 			return err
 		}
-		d.State, d.LeaseUntil, d.Claims = "claimed", ts(now.Add(lease)), d.Claims+1
-		_, err = c.ExecContext(ctx, `UPDATE deliveries SET state = 'claimed', claimed_at = ?, lease_until = ?, claims = ?
-			WHERE id = ?`, ts(now), d.LeaseUntil, d.Claims, d.ID)
+		d.Version++
+		if d.Role == roleFYI {
+			d.State, d.AckedAt, d.AckedHow = "read", ts(now), "read"
+			_, err = c.ExecContext(ctx, `UPDATE deliveries SET state = 'read', acked_at = ?, acked_how = 'read', version = ?
+				WHERE id = ?`, d.AckedAt, d.Version, d.ID)
+			return err
+		}
+		d.State, d.LeaseUntil, d.Claims, d.Token = "claimed", ts(now.Add(lease)), d.Claims+1, newToken()
+		_, err = c.ExecContext(ctx, `UPDATE deliveries SET state = 'claimed', claimed_at = ?, lease_until = ?, claims = ?,
+			token = ?, version = ? WHERE id = ?`, ts(now), d.LeaseUntil, d.Claims, d.Token, d.Version, d.ID)
 		return err
 	})
 	return d, err
+}
+
+// newToken is a claim's token: 16 random hex digits.
+func newToken() string { return fmt.Sprintf("%016x", rand.Uint64()) }
+
+// stepCheck is what a step on a delivery asserts about it: the version and the
+// claim's token the caller read; zero values are not checked.
+type stepCheck struct {
+	version int
+	token   string
+}
+
+// verify refuses a step on d, which is open, when k does not hold.
+func (k stepCheck) verify(d *delivery, now time.Time) error {
+	if k.version != 0 && k.version != d.Version {
+		return errDelivery{"stale_version", fmt.Sprintf("delivery %s is at version %d, not %d; read it again", d.ID, d.Version, k.version)}
+	}
+	if k.token != "" && (d.State != "claimed" || k.token != d.Token || d.LeaseUntil < ts(now)) {
+		return errDelivery{"stale_token", fmt.Sprintf("delivery %s is no longer claimed with this token; its lease ran out or it was claimed again", d.ID)}
+	}
+	return nil
+}
+
+// followUp is what an owner's ack says comes next (#197): an item, or
+// nothing and why. Neither given is recorded as {"none":"not given"} until
+// consumers send one (#197 is phased).
+type followUp struct{ item, none string }
+
+func (f followUp) value() map[string]string {
+	switch {
+	case f.item != "":
+		return map[string]string{"item": f.item}
+	case f.none != "":
+		return map[string]string{"none": f.none}
+	}
+	return map[string]string{"none": "not given"}
 }
 
 // getDelivery reads delivery id inside a transaction.
@@ -158,15 +231,21 @@ func getDelivery(ctx context.Context, c *sql.Conn, id string) (*delivery, error)
 // ack marks delivery id handled, with evidence; it must be open and the
 // evidence must hold every key its route requires, each value containing
 // what the key requires.
-func ack(ctx context.Context, db *sql.DB, id string, evidence map[string]string, now time.Time) (*delivery, error) {
+func ack(ctx context.Context, db *sql.DB, id string, evidence map[string]string, follow followUp, k stepCheck, now time.Time) (*delivery, error) {
 	var d *delivery
 	err := immediate(ctx, db, func(c *sql.Conn) error {
 		var err error
 		if d, err = getDelivery(ctx, c, id); err != nil {
 			return err
 		}
+		if d.Role == roleFYI {
+			return errDelivery{"not_owner", fmt.Sprintf("delivery %s is an fyi copy: it is read when wait hands it out, never acked", id)}
+		}
 		if d.State == "acked" {
 			return errDelivery{"not_open", fmt.Sprintf("delivery %s is already acked (%s at %s)", id, d.AckedHow, d.AckedAt)}
+		}
+		if err := k.verify(d, now); err != nil {
+			return err
 		}
 		var missing []string
 		for k, want := range d.Requires {
@@ -179,16 +258,19 @@ func ack(ctx context.Context, db *sql.DB, id string, evidence map[string]string,
 			return errDelivery{"missing_evidence", fmt.Sprintf("delivery %s needs --evidence %s", id, strings.Join(missing, " --evidence "))}
 		}
 		ev, _ := json.Marshal(evidence) // cannot fail: strings only
-		d.State, d.AckedAt, d.AckedHow = "acked", ts(now), "ack"
+		d.FollowUp = follow.value()
+		fu, _ := json.Marshal(d.FollowUp)
+		d.State, d.AckedAt, d.AckedHow, d.LeaseUntil = "acked", ts(now), "ack", ""
+		d.Version++
 		_, err = c.ExecContext(ctx, `UPDATE deliveries SET state = 'acked', acked_at = ?, acked_how = 'ack', evidence = ?,
-			lease_until = '' WHERE id = ?`, d.AckedAt, string(ev), id)
+			follow_up = ?, lease_until = '', token = '', version = ? WHERE id = ?`, d.AckedAt, string(ev), string(fu), d.Version, id)
 		return err
 	})
 	return d, err
 }
 
 // release puts claimed delivery id back in its queue, noting why.
-func release(ctx context.Context, db *sql.DB, id, reason string, now time.Time) (*delivery, error) {
+func release(ctx context.Context, db *sql.DB, id, reason string, k stepCheck, now time.Time) (*delivery, error) {
 	var d *delivery
 	err := immediate(ctx, db, func(c *sql.Conn) error {
 		var err error
@@ -198,12 +280,17 @@ func release(ctx context.Context, db *sql.DB, id, reason string, now time.Time) 
 		if d.State != "claimed" {
 			return errDelivery{"not_claimed", fmt.Sprintf("delivery %s is %s, not claimed", id, d.State)}
 		}
+		if err := k.verify(d, now); err != nil {
+			return err
+		}
 		note := ts(now)
 		if reason != "" {
 			note += " " + reason
 		}
 		d.State, d.LeaseUntil, d.Released = "queued", "", note
-		_, err = c.ExecContext(ctx, `UPDATE deliveries SET state = 'queued', lease_until = '', released = ? WHERE id = ?`, note, id)
+		d.Version++
+		_, err = c.ExecContext(ctx, `UPDATE deliveries SET state = 'queued', lease_until = '', token = '', released = ?,
+			version = ? WHERE id = ?`, note, d.Version, id)
 		return err
 	})
 	return d, err
@@ -215,6 +302,7 @@ type routeQueue struct {
 	Queued         int    `json:"queued"`
 	Claimed        int    `json:"claimed"`
 	LeaseExpired   int    `json:"lease_expired"`
+	Unread         int    `json:"unread"`
 	OldestQueuedAt string `json:"oldest_queued_at"`
 	OldestWaitS    int64  `json:"oldest_wait_s"`
 }
@@ -233,7 +321,7 @@ func readQueue(ctx context.Context, db *sql.DB, route string, where map[string]s
 	res := queueResult{Status: "ok", Routes: []routeQueue{}}
 	cond, args := whereSQL(where)
 	rows, err := db.QueryContext(ctx, `SELECT `+deliveryColumns+` FROM deliveries d JOIN events e ON e.id = d.event_id
-		WHERE d.state != 'acked' AND (? = '' OR d.route = ?)`+cond+` ORDER BY d.route, d.queued_at, d.id`,
+		WHERE d.state NOT IN ('acked', 'read') AND (? = '' OR d.route = ?)`+cond+` ORDER BY d.route, d.queued_at, d.id`,
 		append([]any{route, route}, args...)...)
 	if err != nil {
 		return res, err
@@ -250,8 +338,10 @@ func readQueue(ctx context.Context, db *sql.DB, route string, where map[string]s
 			q = &routeQueue{Route: d.Route}
 			byRoute[d.Route] = q
 		}
-		waiting := d.State == "queued"
+		waiting := d.State == "queued" || d.State == "unread"
 		switch {
+		case d.State == "unread":
+			q.Unread++
 		case waiting:
 			q.Queued++
 		case d.LeaseUntil < ts(now):
@@ -294,7 +384,7 @@ func settleDeliveries(ctx context.Context, db *sql.DB, dirs []string, doneDir st
 	}
 	var list []open
 	rows, err := db.QueryContext(ctx, `SELECT d.id, e.payload FROM deliveries d JOIN events e ON e.id = d.event_id
-		WHERE d.state != 'acked' AND e.kind = ?`, inboxKind)
+		WHERE d.state IN ('queued', 'claimed') AND e.kind = ?`, inboxKind)
 	if err != nil {
 		return 0, err
 	}
@@ -350,8 +440,8 @@ func settleDeliveries(ctx context.Context, db *sql.DB, dirs []string, doneDir st
 		if how == "" {
 			continue
 		}
-		res, err := db.ExecContext(ctx, `UPDATE deliveries SET state = 'acked', acked_at = ?, acked_how = ?, lease_until = ''
-			WHERE id = ? AND state != 'acked'`, ts(now), how, o.id)
+		res, err := db.ExecContext(ctx, `UPDATE deliveries SET state = 'acked', acked_at = ?, acked_how = ?, lease_until = '',
+			token = '', version = version + 1 WHERE id = ? AND state IN ('queued', 'claimed')`, ts(now), how, o.id)
 		if err != nil {
 			return n, err
 		}
@@ -389,8 +479,9 @@ func expireDeliveries(ctx context.Context, db *sql.DB, r *Routes, now time.Time)
 		if spec.expireAfter == 0 {
 			continue
 		}
-		res, err := db.ExecContext(ctx, `UPDATE deliveries SET state = 'acked', acked_at = ?, acked_how = 'expired', lease_until = ''
-			WHERE state != 'acked' AND NOT (state = 'claimed' AND lease_until >= ?) AND queued_at < ?
+		res, err := db.ExecContext(ctx, `UPDATE deliveries SET state = CASE role WHEN 'fyi' THEN 'read' ELSE 'acked' END,
+			acked_at = ?, acked_how = 'expired', lease_until = '', token = '', version = version + 1
+			WHERE state IN ('queued', 'claimed', 'unread') AND NOT (state = 'claimed' AND lease_until >= ?) AND queued_at < ?
 			AND event_id IN (SELECT id FROM events WHERE kind = ?)`, ts(now), ts(now), ts(now.Add(-spec.expireAfter)), kind)
 		if err != nil {
 			return n, err

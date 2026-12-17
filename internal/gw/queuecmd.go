@@ -13,20 +13,31 @@ import (
 	"github.com/agent-in-the-shell/aits/internal/cli"
 )
 
-const deliveryOutput = `{"delivery":"d-…","route":R,"state":"queued|claimed|acked",
+const deliveryOutput = `{"delivery":"d-…|f-…","route":R,"role":"owner|fyi",
+   "state":"queued|claimed|acked|unread|read","urgent":true,"version":N,
    "queued_at":T,"lease_until":T,"claims":N,"released":"T REASON",
-   "requires":{KEY:TEXT},"acked_at":T,"acked_how":"ack|done|moved|gone|expired",
-   "source_id":…}
-  T is a UTC time, 2006-01-02T15:04:05.000000000Z. claims counts the times
-  it was claimed; released is the last release, if any.`
+   "requires":{KEY:TEXT},"acked_at":T,
+   "acked_how":"ack|done|moved|gone|expired|read",
+   "follow_up":{"item":ID}|{"none":REASON},"source_id":…}
+  T is a UTC time, 2006-01-02T15:04:05.000000000Z. An event has one owner
+  delivery (d-…), claimed and acked, and an fyi copy (f-…) for each other
+  route a rule with "role":"fyi" names, read when wait hands it out.
+  version counts the changes to the delivery. claims counts the times it was
+  claimed; released is the last release, if any; follow_up is what its ack
+  said comes next. urgent is left out when false.`
 
 func waitCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "wait",
 		Summary: "Claim the oldest queued delivery of a route, waiting until there is one.",
-		Details: `wait takes the oldest delivery of --route that is queued, or claimed with
+		Details: `wait takes the next delivery of --route that is queued, or claimed with
 a lease that ran out, claims it for --lease and prints it with its event,
-then exits; run it again for the next. With --where KEY=VALUE (repeatable)
+then exits; run it again for the next. Deliveries that waited longer than
+--overdue come first, then urgent ones (a rule with "urgent":true), each
+oldest first. An unread fyi copy is handed out the same way and is read as
+it is: it has no lease and is never acked. A claim prints a token: give it
+to ack or release, so a claim whose lease ran out and was claimed again
+cannot be acked by mistake. With --where KEY=VALUE (repeatable)
 it takes only deliveries whose event payload has each KEY equal to VALUE,
 such as the one pane it waits for (pane=w1) among a shared route's events;
 the others stay queued for their own consumers. Each inbox.file event that serve
@@ -46,6 +57,7 @@ wait reads gw.db; it does not need serve, but without serve nothing new is
 queued.
 
 Output (--json): {"status":"delivered", the fields of DELIVERY,
+"token":TOKEN (owner deliveries only),
 "event":{"id","kind","source_id","payload","put_at"},"waited_s":N}, where
 DELIVERY is:
   ` + deliveryOutput + `
@@ -65,6 +77,7 @@ Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
 			whereFlag := cli.NonEmptyList(fs, "where", "Only deliveries whose event payload has `KEY=VALUE`, e.g. pane=w1.", "KEY=VALUE")
 			timeout := fs.Duration("timeout", 0, "Give up after `DURATION`; 0 waits until stopped.")
 			lease := fs.Duration("lease", DefaultLease, "Claim it for `DURATION`.")
+			overdue := fs.Duration("overdue", DefaultOverdue, "Hand out deliveries that waited longer than `DURATION` first, before urgent ones.")
 			return func(ctx context.Context, env *cli.Env, args []string) (int, error) {
 				if len(args) != 0 {
 					return 0, cli.UsageError("invalid_input", "wait takes no arguments")
@@ -79,8 +92,8 @@ Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
 				if err != nil {
 					return 0, err
 				}
-				if *timeout < 0 || *lease <= 0 {
-					return 0, cli.UsageError("invalid_input", "--timeout must be 0 or more and --lease more than 0")
+				if *timeout < 0 || *lease <= 0 || *overdue <= 0 {
+					return 0, cli.UsageError("invalid_input", "--timeout must be 0 or more, and --lease and --overdue more than 0")
 				}
 				p, err := resolve(env.Environ)
 				if err != nil {
@@ -101,7 +114,7 @@ Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
 				tick := time.NewTicker(pollEvery)
 				defer tick.Stop()
 				for {
-					d, err := claim(ctx, db, *route, where, *lease, time.Now())
+					d, err := claim(ctx, db, *route, where, *lease, *overdue, time.Now())
 					if err != nil && ctx.Err() == nil {
 						return 0, dbError(err)
 					}
@@ -133,21 +146,38 @@ func printStatus(env *cli.Env, status string) error {
 
 func printDelivery(env *cli.Env, status string, d *delivery, waited int64) {
 	if env.JSON {
-		out := map[string]any{"status": status, "delivery": d.ID, "route": d.Route, "state": d.State,
-			"queued_at": d.QueuedAt, "lease_until": d.LeaseUntil, "claims": d.Claims, "released": d.Released,
+		out := map[string]any{"status": status, "delivery": d.ID, "route": d.Route, "role": d.Role, "state": d.State,
+			"version": d.Version, "queued_at": d.QueuedAt, "lease_until": d.LeaseUntil, "claims": d.Claims, "released": d.Released,
 			"requires": d.Requires, "acked_at": d.AckedAt, "acked_how": d.AckedHow, "source_id": d.SourceID}
+		if d.Urgent {
+			out["urgent"] = true
+		}
+		if d.FollowUp != nil {
+			out["follow_up"] = d.FollowUp
+		}
 		if d.Event != nil {
 			out["event"], out["waited_s"] = d.Event, waited
+			if d.Token != "" {
+				out["token"] = d.Token
+			}
 		}
 		cli.WriteJSON(env.Stdout, out)
 		return
 	}
 	w := env.Stdout
-	fmt.Fprintf(w, "status: %s\ndelivery: %s\nroute: %s\nstate: %s\nsource_id: %s\nqueued_at: %s\n", status, d.ID, d.Route, d.State, d.SourceID, d.QueuedAt)
-	for _, kv := range [][2]string{{"lease_until", d.LeaseUntil}, {"released", d.Released}, {"acked_at", d.AckedAt}, {"acked_how", d.AckedHow}} {
+	fmt.Fprintf(w, "status: %s\ndelivery: %s\nroute: %s\nrole: %s\nstate: %s\nversion: %d\nsource_id: %s\nqueued_at: %s\n",
+		status, d.ID, d.Route, d.Role, d.State, d.Version, d.SourceID, d.QueuedAt)
+	token := ""
+	if d.Event != nil {
+		token = d.Token
+	}
+	for _, kv := range [][2]string{{"token", token}, {"lease_until", d.LeaseUntil}, {"released", d.Released}, {"acked_at", d.AckedAt}, {"acked_how", d.AckedHow}} {
 		if kv[1] != "" {
 			fmt.Fprintf(w, "%s: %s\n", kv[0], kv[1])
 		}
+	}
+	for k, v := range d.FollowUp {
+		fmt.Fprintf(w, "follow_up: %s %s\n", k, v)
 	}
 	for k, v := range d.Requires {
 		fmt.Fprintf(w, "requires: %s containing %q\n", k, v)
@@ -174,28 +204,45 @@ func ackCommand() *cli.Command {
 		Name:    "ack",
 		Args:    "DELIVERY",
 		Summary: "Mark a delivery handled.",
-		Details: `ack marks DELIVERY, queued or claimed, handled. When the rule that routed it
+		Details: `ack marks owner DELIVERY, queued or claimed, handled. When the rule that routed it
 requires evidence, each required KEY must be given with --evidence
 KEY=VALUE, VALUE containing the text the rule names (such as a link's host).
 It does not change the inbox: a consumer that files handled files still
 does so.
+
+Say what comes next with --follow-up ITEM (the task or decision that
+carries the work on) or --no-follow-up REASON (nothing does, and why). Give
+neither and it is recorded as {"none":"not given"}; a later aits-gw will
+require one. --version N refuses the ack if the delivery changed since it
+was read at version N, and --token TOKEN if it is no longer claimed with
+the token wait printed (its lease ran out, or it was claimed again).
 
 Output (--json): {"status":"acked", the fields of DELIVERY as wait prints
 it, without event}.
 
 Exit codes:
   0  Acked.
-  1  No such delivery, already acked, or the database failed.
+  1  No such delivery, already acked, an fyi copy, stale, or the database failed.
   2  Usage error, invalid input, or evidence missing.
 
 Errors: unknown_flag, invalid_input, missing_evidence (exit 2); not_found,
-not_open, schema_too_new, store (exit 1).
+not_open, not_owner, stale_version, stale_token, schema_too_new, store
+(exit 1).
 `,
 		Setup: func(fs *flag.FlagSet) cli.Runner {
 			given := cli.NonEmptyList(fs, "evidence", "Evidence `KEY=VALUE` of the handling, such as a link.", "KEY=VALUE")
+			item := cli.NonEmpty(fs, "follow-up", "The `ITEM` that carries the work on.", "an item")
+			none := cli.NonEmpty(fs, "no-follow-up", "Nothing carries the work on, because `REASON`.", "a reason")
+			k := checkFlags(fs)
 			return func(ctx context.Context, env *cli.Env, args []string) (int, error) {
 				if len(args) != 1 {
 					return 0, cli.UsageError("invalid_input", "ack takes one DELIVERY")
+				}
+				if *item != "" && *none != "" {
+					return 0, cli.UsageError("invalid_input", "give --follow-up or --no-follow-up, not both")
+				}
+				if *k.version < 0 {
+					return 0, cli.UsageError("invalid_input", "--version must be 1 or more")
 				}
 				evidence := map[string]string{}
 				for _, kv := range *given {
@@ -209,7 +256,7 @@ not_open, schema_too_new, store (exit 1).
 					evidence[k] = v
 				}
 				return withDB(ctx, env, func(db dbHandle) error {
-					d, err := ack(ctx, db, args[0], evidence, time.Now())
+					d, err := ack(ctx, db, args[0], evidence, followUp{*item, *none}, k.check(), time.Now())
 					if err != nil {
 						return err
 					}
@@ -227,7 +274,8 @@ func releaseCommand() *cli.Command {
 		Args:    "DELIVERY",
 		Summary: "Put a claimed delivery back in its queue.",
 		Details: `release puts claimed DELIVERY back in its route's queue at once, in its old
-place, noting --reason, for the next wait to claim.
+place, noting --reason, for the next wait to claim. --version and --token
+refuse it as for ack.
 
 Output (--json): {"status":"released", the fields of DELIVERY as wait
 prints it, without event}.
@@ -238,16 +286,20 @@ Exit codes:
   2  Usage error or invalid input.
 
 Errors: unknown_flag, invalid_input (exit 2); not_found, not_claimed,
-schema_too_new, store (exit 1).
+stale_version, stale_token, schema_too_new, store (exit 1).
 `,
 		Setup: func(fs *flag.FlagSet) cli.Runner {
 			reason := fs.String("reason", "", "Why, noted on the delivery.")
+			k := checkFlags(fs)
 			return func(ctx context.Context, env *cli.Env, args []string) (int, error) {
 				if len(args) != 1 {
 					return 0, cli.UsageError("invalid_input", "release takes one DELIVERY")
 				}
+				if *k.version < 0 {
+					return 0, cli.UsageError("invalid_input", "--version must be 1 or more")
+				}
 				return withDB(ctx, env, func(db dbHandle) error {
-					d, err := release(ctx, db, args[0], *reason, time.Now())
+					d, err := release(ctx, db, args[0], *reason, k.check(), time.Now())
 					if err != nil {
 						return err
 					}
@@ -263,14 +315,15 @@ func queueCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "queue",
 		Summary: "Show the open deliveries of each route.",
-		Details: `queue counts the deliveries of each route that are not acked, and with
---route also lists them, oldest first. --where KEY=VALUE (repeatable)
+		Details: `queue counts the deliveries of each route that are not acked or read, and with
+--route also lists them, oldest first. Owner deliveries count as queued,
+claimed or lease_expired, fyi copies as unread. --where KEY=VALUE (repeatable)
 counts only those whose event payload has KEY equal to VALUE. A claim whose lease ran out waits
 again: it counts as lease_expired, and its queued_at is in the oldest wait.
 
 Output (--json):
   {"status":"ok","routes":[{"route":R,"queued":N,"claimed":N,
-   "lease_expired":N,"oldest_queued_at":T,"oldest_wait_s":N}...],
+   "lease_expired":N,"unread":N,"oldest_queued_at":T,"oldest_wait_s":N}...],
    "deliveries":[DELIVERY...]}
   deliveries  only with --route; DELIVERY as wait prints it, without event
 Routes with no open delivery are not listed, except --route.
@@ -305,8 +358,8 @@ Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
 						return nil
 					}
 					for _, q := range res.Routes {
-						fmt.Fprintf(env.Stdout, "%s: queued %d, claimed %d, lease_expired %d, oldest wait %ds\n",
-							q.Route, q.Queued, q.Claimed, q.LeaseExpired, q.OldestWaitS)
+						fmt.Fprintf(env.Stdout, "%s: queued %d, claimed %d, lease_expired %d, unread %d, oldest wait %ds\n",
+							q.Route, q.Queued, q.Claimed, q.LeaseExpired, q.Unread, q.OldestWaitS)
 					}
 					for _, d := range res.Deliveries {
 						fmt.Fprintf(env.Stdout, "  %s  %s  %s\n", d.ID, d.State, d.SourceID)
@@ -343,9 +396,30 @@ func withDB(ctx context.Context, env *cli.Env, fn func(dbHandle) error) (int, er
 				return 0, cli.Failure("not_open", "%s", de.msg)
 			case "not_claimed":
 				return 0, cli.Failure("not_claimed", "%s", de.msg)
+			case "not_owner":
+				return 0, cli.Failure("not_owner", "%s", de.msg)
+			case "stale_version":
+				return 0, cli.Failure("stale_version", "%s", de.msg)
+			case "stale_token":
+				return 0, cli.Failure("stale_token", "%s", de.msg)
 			}
 		}
 		return 0, dbError(err)
 	}
 	return 0, nil
 }
+
+// checkFlagSet holds --version and --token of ack and release.
+type checkFlagSet struct {
+	version *int
+	token   *string
+}
+
+func checkFlags(fs *flag.FlagSet) checkFlagSet {
+	return checkFlagSet{
+		version: fs.Int("version", 0, "Refuse unless the delivery is still at version `N`."),
+		token:   fs.String("token", "", "Refuse unless the delivery is still claimed with `TOKEN`, as wait printed it."),
+	}
+}
+
+func (k checkFlagSet) check() stepCheck { return stepCheck{*k.version, *k.token} }

@@ -17,7 +17,12 @@ type deliveryOut struct {
 	WaitedS    int64             `json:"waited_s"`
 	Delivery   string            `json:"delivery"`
 	Route      string            `json:"route"`
+	Role       string            `json:"role"`
 	State      string            `json:"state"`
+	Urgent     bool              `json:"urgent"`
+	Version    int               `json:"version"`
+	Token      string            `json:"token"`
+	FollowUp   map[string]string `json:"follow_up"`
 	LeaseUntil string            `json:"lease_until"`
 	Claims     int               `json:"claims"`
 	Released   string            `json:"released"`
@@ -40,6 +45,7 @@ type queueOut struct {
 		Queued         int    `json:"queued"`
 		Claimed        int    `json:"claimed"`
 		LeaseExpired   int    `json:"lease_expired"`
+		Unread         int    `json:"unread"`
 		OldestQueuedAt string `json:"oldest_queued_at"`
 		OldestWaitS    int64  `json:"oldest_wait_s"`
 	} `json:"routes"`

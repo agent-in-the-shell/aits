@@ -416,13 +416,19 @@ Claim the oldest queued delivery of a route, waiting until there is one.
 Flags:
   --json              Print the result, or the error, as JSON on stdout.
   --lease DURATION    Claim it for DURATION. (default 30m0s)
+  --overdue DURATION  Hand out deliveries that waited longer than DURATION first, before urgent ones. (default 1h0m0s)
   --route ROUTE       Claim deliveries of ROUTE; required.
   --timeout DURATION  Give up after DURATION; 0 waits until stopped. (default 0s)
   --where KEY=VALUE   Only deliveries whose event payload has KEY=VALUE, e.g. pane=w1. Repeatable.
 
-wait takes the oldest delivery of --route that is queued, or claimed with
+wait takes the next delivery of --route that is queued, or claimed with
 a lease that ran out, claims it for --lease and prints it with its event,
-then exits; run it again for the next. With --where KEY=VALUE (repeatable)
+then exits; run it again for the next. Deliveries that waited longer than
+--overdue come first, then urgent ones (a rule with "urgent":true), each
+oldest first. An unread fyi copy is handed out the same way and is read as
+it is: it has no lease and is never acked. A claim prints a token: give it
+to ack or release, so a claim whose lease ran out and was claimed again
+cannot be acked by mistake. With --where KEY=VALUE (repeatable)
 it takes only deliveries whose event payload has each KEY equal to VALUE,
 such as the one pane it waits for (pane=w1) among a shared route's events;
 the others stay queued for their own consumers. Each inbox.file event that serve
@@ -442,14 +448,21 @@ wait reads gw.db; it does not need serve, but without serve nothing new is
 queued.
 
 Output (--json): {"status":"delivered", the fields of DELIVERY,
+"token":TOKEN (owner deliveries only),
 "event":{"id","kind","source_id","payload","put_at"},"waited_s":N}, where
 DELIVERY is:
-  {"delivery":"d-…","route":R,"state":"queued|claimed|acked",
+  {"delivery":"d-…|f-…","route":R,"role":"owner|fyi",
+   "state":"queued|claimed|acked|unread|read","urgent":true,"version":N,
    "queued_at":T,"lease_until":T,"claims":N,"released":"T REASON",
-   "requires":{KEY:TEXT},"acked_at":T,"acked_how":"ack|done|moved|gone|expired",
-   "source_id":…}
-  T is a UTC time, 2006-01-02T15:04:05.000000000Z. claims counts the times
-  it was claimed; released is the last release, if any.
+   "requires":{KEY:TEXT},"acked_at":T,
+   "acked_how":"ack|done|moved|gone|expired|read",
+   "follow_up":{"item":ID}|{"none":REASON},"source_id":…}
+  T is a UTC time, 2006-01-02T15:04:05.000000000Z. An event has one owner
+  delivery (d-…), claimed and acked, and an fyi copy (f-…) for each other
+  route a rule with "role":"fyi" names, read when wait hands it out.
+  version counts the changes to the delivery. claims counts the times it was
+  claimed; released is the last release, if any; follow_up is what its ack
+  said comes next. urgent is left out when false.
 On --timeout: {"status":"timeout"}. Stopped by a signal: {"status":"stopped"}.
 Without --json: the delivery's fields, one "name: value" line each, then the
 event's payload.
@@ -470,25 +483,37 @@ Usage: aits-gw ack [flags] DELIVERY
 Mark a delivery handled.
 
 Flags:
-  --evidence KEY=VALUE  Evidence KEY=VALUE of the handling, such as a link. Repeatable.
-  --json                Print the result, or the error, as JSON on stdout.
+  --evidence KEY=VALUE   Evidence KEY=VALUE of the handling, such as a link. Repeatable.
+  --follow-up ITEM       The ITEM that carries the work on.
+  --json                 Print the result, or the error, as JSON on stdout.
+  --no-follow-up REASON  Nothing carries the work on, because REASON.
+  --token TOKEN          Refuse unless the delivery is still claimed with TOKEN, as wait printed it.
+  --version N            Refuse unless the delivery is still at version N.
 
-ack marks DELIVERY, queued or claimed, handled. When the rule that routed it
+ack marks owner DELIVERY, queued or claimed, handled. When the rule that routed it
 requires evidence, each required KEY must be given with --evidence
 KEY=VALUE, VALUE containing the text the rule names (such as a link's host).
 It does not change the inbox: a consumer that files handled files still
 does so.
+
+Say what comes next with --follow-up ITEM (the task or decision that
+carries the work on) or --no-follow-up REASON (nothing does, and why). Give
+neither and it is recorded as {"none":"not given"}; a later aits-gw will
+require one. --version N refuses the ack if the delivery changed since it
+was read at version N, and --token TOKEN if it is no longer claimed with
+the token wait printed (its lease ran out, or it was claimed again).
 
 Output (--json): {"status":"acked", the fields of DELIVERY as wait prints
 it, without event}.
 
 Exit codes:
   0  Acked.
-  1  No such delivery, already acked, or the database failed.
+  1  No such delivery, already acked, an fyi copy, stale, or the database failed.
   2  Usage error, invalid input, or evidence missing.
 
 Errors: unknown_flag, invalid_input, missing_evidence (exit 2); not_found,
-not_open, schema_too_new, store (exit 1).
+not_open, not_owner, stale_version, stale_token, schema_too_new, store
+(exit 1).
 ```
 
 ## aits-gw release
@@ -501,9 +526,12 @@ Put a claimed delivery back in its queue.
 Flags:
   --json           Print the result, or the error, as JSON on stdout.
   --reason string  Why, noted on the delivery.
+  --token TOKEN    Refuse unless the delivery is still claimed with TOKEN, as wait printed it.
+  --version N      Refuse unless the delivery is still at version N.
 
 release puts claimed DELIVERY back in its route's queue at once, in its old
-place, noting --reason, for the next wait to claim.
+place, noting --reason, for the next wait to claim. --version and --token
+refuse it as for ack.
 
 Output (--json): {"status":"released", the fields of DELIVERY as wait
 prints it, without event}.
@@ -514,7 +542,7 @@ Exit codes:
   2  Usage error or invalid input.
 
 Errors: unknown_flag, invalid_input (exit 2); not_found, not_claimed,
-schema_too_new, store (exit 1).
+stale_version, stale_token, schema_too_new, store (exit 1).
 ```
 
 ## aits-gw queue
@@ -529,14 +557,15 @@ Flags:
   --route ROUTE      Only ROUTE, listing its deliveries.
   --where KEY=VALUE  Only deliveries whose event payload has KEY=VALUE. Repeatable.
 
-queue counts the deliveries of each route that are not acked, and with
---route also lists them, oldest first. --where KEY=VALUE (repeatable)
+queue counts the deliveries of each route that are not acked or read, and with
+--route also lists them, oldest first. Owner deliveries count as queued,
+claimed or lease_expired, fyi copies as unread. --where KEY=VALUE (repeatable)
 counts only those whose event payload has KEY equal to VALUE. A claim whose lease ran out waits
 again: it counts as lease_expired, and its queued_at is in the oldest wait.
 
 Output (--json):
   {"status":"ok","routes":[{"route":R,"queued":N,"claimed":N,
-   "lease_expired":N,"oldest_queued_at":T,"oldest_wait_s":N}...],
+   "lease_expired":N,"unread":N,"oldest_queued_at":T,"oldest_wait_s":N}...],
    "deliveries":[DELIVERY...]}
   deliveries  only with --route; DELIVERY as wait prints it, without event
 Routes with no open delivery are not listed, except --route.

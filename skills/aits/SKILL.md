@@ -582,14 +582,25 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   its file went: `matched`, `mismatched` (`routed` and `actual`),
   `unrouted`, and `unknown` (file gone; not a mismatch). Run it before
   anything depends on the routes.
-- Each routed event is one delivery queued for its route. A consumer takes
-  the next with `aits-gw wait --route R [--timeout D] [--lease 30m] --json`:
-  status `delivered` with `"delivery":"d-…"` and the `event` (or `timeout`,
-  `stopped`). The delivery is claimed for the lease; when handled, run
-  `aits-gw ack DELIVERY [--evidence KEY=VALUE]` (status `acked`; a route
+- Each routed event has one owner delivery (`d-…`, `"role":"owner"`),
+  queued for its route, and an fyi copy (`f-…`, `"role":"fyi"`) for each
+  other route a routes rule with `"role":"fyi"` names. A consumer takes the
+  next with `aits-gw wait --route R [--timeout D] [--lease 30m] [--overdue
+  1h] --json`: status `delivered` with `delivery`, `role`, `version`, the
+  `event`, and for an owner delivery a `token` (or `timeout`, `stopped`).
+  Deliveries that waited longer than `--overdue` come first, then urgent
+  ones (rule `"urgent":true`). An fyi copy is read as it is handed out;
+  never ack it (`not_owner`). An owner delivery is claimed for the lease;
+  when handled, run `aits-gw ack DELIVERY --token T [--follow-up ITEM |
+  --no-follow-up REASON] [--evidence KEY=VALUE]` (status `acked`; a route
   rule may require evidence, else `missing_evidence`), or `aits-gw release
-  DELIVERY --reason TEXT` (status `released`) to put it back. A lease
-  that runs out puts it back too. On a shared route, `--where KEY=VALUE`
+  DELIVERY --token T --reason TEXT` (status `released`) to put it back.
+  Pass the `token` from wait, and `--version N` if you read the delivery
+  elsewhere: `stale_token` means its lease ran out or it was claimed again,
+  and `stale_version` means it changed; read it again rather than retry.
+  Say what comes next with `--follow-up` or `--no-follow-up`; without
+  either, the ack is recorded as `{"none":"not given"}`. A lease that runs
+  out puts the delivery back too. On a shared route, `--where KEY=VALUE`
   (repeatable) on `wait` and `queue` keeps only deliveries whose event
   payload matches, e.g. `--where pane=w1`; a kind with `expire_after` in the
   routes file is acked `expired` when nobody claims it in time.
