@@ -2,7 +2,6 @@ package gw
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -22,7 +21,7 @@ const superAgent = "super-agent"
 
 // internalPrefixes are the kinds gw puts itself; a routes file never routes
 // or declares them.
-var internalPrefixes = []string{decisionKind, itemKind}
+var internalPrefixes = []string{decisionKind, itemKind, escalationKind}
 
 func internalKind(kind string) bool {
 	for _, p := range internalPrefixes {
@@ -36,13 +35,18 @@ func internalKind(kind string) bool {
 // putInternal records internal event kind about object at version for
 // route, and queues it as role, inside c's transaction. A second put of the
 // same kind, object, version and route changes nothing.
-func putInternal(ctx context.Context, c *sql.Conn, kind, object string, version int, route, role string, payload map[string]string, now time.Time) error {
+func putInternal(ctx context.Context, c execQueryer, kind, object string, version int, route, role string, payload map[string]string, now time.Time) error {
 	return putInternalUrgent(ctx, c, kind, object, version, route, role, payload, false, now)
 }
 
 // putInternalUrgent is putInternal with the delivery marked urgent.
-func putInternalUrgent(ctx context.Context, c *sql.Conn, kind, object string, version int, route, role string, payload map[string]string, urgent bool, now time.Time) error {
-	source := object + "@" + strconv.Itoa(version) + ">" + route
+func putInternalUrgent(ctx context.Context, c execQueryer, kind, object string, version int, route, role string, payload map[string]string, urgent bool, now time.Time) error {
+	return putInternalSource(ctx, c, kind, object+"@"+strconv.Itoa(version)+">"+route, route, role, payload, urgent, now)
+}
+
+// putInternalSource is putInternal with the event's source id given:
+// putting one with the same kind and source again changes nothing.
+func putInternalSource(ctx context.Context, c execQueryer, kind, source, route, role string, payload map[string]string, urgent bool, now time.Time) error {
 	id := newID(now)
 	raw, _ := json.Marshal(payload) // cannot fail: strings only
 	at := now.UTC().Format(time.RFC3339Nano)

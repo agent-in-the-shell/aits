@@ -277,6 +277,26 @@ var migrations = []string{
 		ended_why  TEXT NOT NULL DEFAULT ''
 	) STRICT`,
 	`CREATE UNIQUE INDEX links_active_source ON links (source) WHERE status = 'active'`,
+	// 31–33: escalations (#202): one per object and reason while the
+	// reason holds (an item overdue, a decision untold too long, a delivery
+	// queued too long). tier is the route told last, or "health" for the
+	// health monitor; version is the object's when it started, so any
+	// change of the object resolves it. gw_meta keeps serve's last tick, to
+	// pause escalation clocks while serve was down.
+	`CREATE TABLE escalations (
+		id          TEXT PRIMARY KEY,
+		object      TEXT NOT NULL,
+		reason      TEXT NOT NULL,
+		tiers       TEXT NOT NULL,
+		tier        INTEGER NOT NULL DEFAULT 0,
+		version     INTEGER NOT NULL,
+		started_at  TEXT NOT NULL,
+		next_at     TEXT NOT NULL,
+		repeats     INTEGER NOT NULL DEFAULT 0,
+		resolved_at TEXT NOT NULL DEFAULT ''
+	) STRICT`,
+	`CREATE UNIQUE INDEX escalations_active ON escalations (object, reason) WHERE resolved_at = ''`,
+	`CREATE TABLE gw_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT`,
 }
 
 // openDB opens dir/gw.db, creating it 0600 (P7), and migrates it to the

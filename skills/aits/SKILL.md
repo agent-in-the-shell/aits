@@ -688,6 +688,18 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   `interrupted` (it may have run: check its output before a new step) or
   `known`. `aits-gw dispatch show DSP` and `aits-gw dispatch list [--item
   ITEM] [--active]` read them.
+- serve turns time into deliveries: an item's `--remind` time sends its
+  owner `item.reminder`; an item past its due time, a decision untold too
+  long, an answered or executing decision past its expiry, or an owner
+  delivery queued too long escalates as `escalation.raised` deliveries:
+  owner, then super-agent, then the health tier (the user), one tier per
+  hour by default (`serve --timer escalate=1h --timer queue=4h --timer
+  untold=26h --timer repeat=24h`). Only changing the object itself stops
+  it (closing, extending or transferring the item, claiming the delivery);
+  acking the escalation delivery does not. `aits-gw digest --json` lists
+  untold decisions, results `to_relay`, overdue items, `open_items` per
+  owner, anomalies, `escalations` and `at_user` (those at the health tier)
+  for the super-agent's daily summary.
 - Decisions that wait for the user live in gw, not only in a conversation
   or a status file. Raise one with `aits-gw decision open --owner ROUTE
   --raised-by NAME --question TEXT [--key KEY] [--option ID=LABEL...
