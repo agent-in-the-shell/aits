@@ -423,7 +423,9 @@ func TestRejected(t *testing.T) {
 	s := h.serve()
 	h.until("both files to be rejected", func(st status) bool { return st.Rejected == 2 && st.Spooled == 0 })
 	h.put("job.done", "--source-id", "after")
-	h.until("serve to keep recording", func(st status) bool { return st.Events == 1 })
+	// Two events: the item.assigned of the super-agent's item for the
+	// rejected files (#205), and "after".
+	h.until("serve to keep recording", func(st status) bool { return st.Spooled == 0 && st.Events == 2 })
 	out := s.stop(t)
 	for _, name := range []string{"00-not-json.json", "01-bad-kind.json"} {
 		if _, err := os.Stat(filepath.Join(spool, "rejected", name)); err != nil {

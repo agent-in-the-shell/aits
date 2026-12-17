@@ -110,6 +110,8 @@ func ingest(ctx context.Context, db *sql.DB, p paths, stderr io.Writer) (int, er
 			}
 		} else if err := record(ctx, db, e, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			return n, err
+		} else if _, err := observe(ctx, db, e, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return n, err
 		} else {
 			n++
 		}
@@ -168,6 +170,9 @@ func serve(ctx context.Context, p paths, inboxDirs []string, routesPath string, 
 			return total, err
 		}
 		if err := timeTick(ctx, db, t, time.Now()); err != nil && ctx.Err() == nil {
+			return total, err
+		}
+		if err := producerTick(ctx, db, p, time.Now()); err != nil && ctx.Err() == nil {
 			return total, err
 		}
 		if routes != nil {
