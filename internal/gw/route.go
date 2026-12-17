@@ -579,10 +579,11 @@ func routeCheck(ctx context.Context, environ []string, r *Routes, dirs []string,
 	return res, nil
 }
 
-// dispatchRouting applies an event's dispatch id (#201, #196 R2 rule 3):
-// the owner of its step's open item owns it, before the routes file's
-// rules; a closed item's last owner gets an fyi copy. It also moves the
-// dispatch record on.
+// dispatchRouting applies an event's dispatch id or linked source item
+// (#201, #206, #196 R2 rule 3): the owner of the open item they lead to
+// owns it, before the routes file's rules, whose route gets an fyi copy; a
+// worker event of a closed item reaches its last owner as fyi. It also
+// moves the dispatch record on.
 func dispatchRouting(ctx context.Context, db *sql.DB, eventID string, to *routed, now time.Time) error {
 	var raw string
 	if err := db.QueryRowContext(ctx, `SELECT payload FROM events WHERE id = ?`, eventID).Scan(&raw); err != nil {
@@ -592,13 +593,21 @@ func dispatchRouting(ctx context.Context, db *sql.DB, eventID string, to *routed
 	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
 		return fmt.Errorf("event %s: %w", eventID, err)
 	}
-	if payload["dispatch"] == "" && payload["dispatch_hint"] == "" {
+	if payload["dispatch"] == "" && payload["dispatch_hint"] == "" && payload["source_item"] == "" {
 		return nil
 	}
 	if err := dispatchOfEvent(ctx, db, payload, now); err != nil {
 		return err
 	}
-	owner, fyi, err := dispatchRoute(ctx, db, payload)
+	// A worker's own dispatch id first, then a link of the source item, then
+	// a dispatch id hint read off it (#196 R2 rule 3).
+	var owner, fyi string
+	var err error
+	if payload["dispatch"] != "" {
+		owner, fyi, err = dispatchRoute(ctx, db, payload)
+	} else if owner, err = linkRoute(ctx, db, payload["source_item"]); err == nil && owner == "" && payload["dispatch_hint"] != "" {
+		owner, fyi, err = dispatchRoute(ctx, db, payload)
+	}
 	if err != nil {
 		return err
 	}

@@ -263,6 +263,20 @@ var migrations = []string{
 		ended_at   TEXT NOT NULL DEFAULT ''
 	) STRICT`,
 	`CREATE INDEX dispatches_object ON dispatches (object, status)`,
+	// 29–30: item links (#206): a task item tied to a source item we
+	// created, such as a PR, named as events name it in "source_item". At
+	// most one active link per source item; a link ends with its item.
+	`CREATE TABLE links (
+		id         TEXT PRIMARY KEY,
+		item       TEXT NOT NULL,
+		source     TEXT NOT NULL,
+		status     TEXT NOT NULL CHECK (status IN ('active', 'ended')),
+		created_by TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		ended_at   TEXT NOT NULL DEFAULT '',
+		ended_why  TEXT NOT NULL DEFAULT ''
+	) STRICT`,
+	`CREATE UNIQUE INDEX links_active_source ON links (source) WHERE status = 'active'`,
 }
 
 // openDB opens dir/gw.db, creating it 0600 (P7), and migrates it to the
