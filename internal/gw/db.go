@@ -245,6 +245,24 @@ var migrations = []string{
 	`ALTER TABLE decisions_v2 RENAME TO decisions`,
 	`CREATE UNIQUE INDEX decisions_open_key ON decisions (owner, key)
 		WHERE status IN ('untold', 'told', 'answered', 'executing')`,
+	// 27–28: dispatch records (#201): one per step a worker is told to do,
+	// on a task item or a decision (object). outcome notes how it ended:
+	// superseded, may_have_run, item_closed.
+	`CREATE TABLE dispatches (
+		id         TEXT PRIMARY KEY,
+		object     TEXT NOT NULL,
+		worker     TEXT NOT NULL,
+		step       TEXT NOT NULL DEFAULT '',
+		status     TEXT NOT NULL CHECK (status IN ('preparing', 'sent', 'finished', 'interrupted')),
+		outcome    TEXT NOT NULL DEFAULT '',
+		version    INTEGER NOT NULL DEFAULT 1,
+		created_by TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		sent_at    TEXT NOT NULL DEFAULT '',
+		ended_at   TEXT NOT NULL DEFAULT ''
+	) STRICT`,
+	`CREATE INDEX dispatches_object ON dispatches (object, status)`,
 }
 
 // openDB opens dir/gw.db, creating it 0600 (P7), and migrates it to the

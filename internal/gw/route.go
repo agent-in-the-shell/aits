@@ -400,6 +400,11 @@ func recordRoutes(ctx context.Context, db *sql.DB, r *Routes, now time.Time) (in
 	}
 	at := now.UTC().Format(time.RFC3339Nano)
 	for _, t := range list {
+		if t.note == "" {
+			if err := dispatchRouting(ctx, db, t.id, &t.to, now); err != nil {
+				return 0, err
+			}
+		}
 		// The delivery first: a crash before the route is recorded routes
 		// the event again, and the delivery is not put twice.
 		if t.to.Route != "" {
@@ -572,4 +577,41 @@ func routeCheck(ctx context.Context, environ []string, r *Routes, dirs []string,
 		res.Status = "mismatch"
 	}
 	return res, nil
+}
+
+// dispatchRouting applies an event's dispatch id (#201, #196 R2 rule 3):
+// the owner of its step's open item owns it, before the routes file's
+// rules; a closed item's last owner gets an fyi copy. It also moves the
+// dispatch record on.
+func dispatchRouting(ctx context.Context, db *sql.DB, eventID string, to *routed, now time.Time) error {
+	var raw string
+	if err := db.QueryRowContext(ctx, `SELECT payload FROM events WHERE id = ?`, eventID).Scan(&raw); err != nil {
+		return err
+	}
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return fmt.Errorf("event %s: %w", eventID, err)
+	}
+	if payload["dispatch"] == "" && payload["dispatch_hint"] == "" {
+		return nil
+	}
+	if err := dispatchOfEvent(ctx, db, payload, now); err != nil {
+		return err
+	}
+	owner, fyi, err := dispatchRoute(ctx, db, payload)
+	if err != nil {
+		return err
+	}
+	if owner != "" && owner != to.Route {
+		if to.Route != "" && !slices.Contains(to.FYI, to.Route) {
+			to.FYI = append(to.FYI, to.Route)
+		}
+		to.Route, to.Rule, to.Ambiguous = owner, 0, nil
+		to.FYI = slices.DeleteFunc(to.FYI, func(r string) bool { return r == owner })
+	}
+	if fyi != "" && fyi != to.Route && !slices.Contains(to.FYI, fyi) {
+		to.FYI = append(to.FYI, fyi)
+	}
+	slices.Sort(to.FYI)
+	return nil
 }
