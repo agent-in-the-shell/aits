@@ -18,13 +18,19 @@ const deliveryOutput = `{"delivery":"d-…|f-…","route":R,"role":"owner|fyi",
    "queued_at":T,"lease_until":T,"claims":N,"released":"T REASON",
    "requires":{KEY:TEXT},"acked_at":T,
    "acked_how":"ack|done|moved|gone|expired|read",
-   "follow_up":{"item":ID}|{"none":REASON},"source_id":…}
+   "follow_up":{"item":ID}|{"none":REASON}|{"forwarded":R,…},
+   "failures":N,"cooldown_until":T,"hops":[R...],"handover":R,
+   "anomaly_item":ID,"source_id":…}
   T is a UTC time, 2006-01-02T15:04:05.000000000Z. An event has one owner
   delivery (d-…), claimed and acked, and an fyi copy (f-…) for each other
   route a rule with "role":"fyi" names, read when wait hands it out.
   version counts the changes to the delivery. claims counts the times it was
   claimed; released is the last release, if any; follow_up is what its ack
-  said comes next. urgent is left out when false.`
+  said comes next. failures counts releases and lapsed leases; past 5 the
+  delivery goes to anomaly (no longer handed out) and gw opens a
+  super-agent item, anomaly_item, to resolve it. hops are the routes that
+  owned it; handover is the route it goes to once its holder is done.
+  urgent and empty fields are left out.`
 
 func waitCommand() *cli.Command {
 	return &cli.Command{
@@ -155,6 +161,15 @@ func printDelivery(env *cli.Env, status string, d *delivery, waited int64) {
 		if d.FollowUp != nil {
 			out["follow_up"] = d.FollowUp
 		}
+		out["failures"] = d.Failures
+		for k, v := range map[string]string{"cooldown_until": d.Cooldown, "handover": d.Handover, "anomaly_item": d.Anomaly} {
+			if v != "" {
+				out[k] = v
+			}
+		}
+		if len(d.Hops) > 0 {
+			out["hops"] = d.Hops
+		}
 		if d.Event != nil {
 			out["event"], out["waited_s"] = d.Event, waited
 			if d.Token != "" {
@@ -273,9 +288,14 @@ func releaseCommand() *cli.Command {
 		Name:    "release",
 		Args:    "DELIVERY",
 		Summary: "Put a claimed delivery back in its queue.",
-		Details: `release puts claimed DELIVERY back in its route's queue at once, in its old
-place, noting --reason, for the next wait to claim. --version and --token
-refuse it as for ack.
+		Details: `release puts claimed DELIVERY back in its route's queue, in its old place,
+noting --reason, for the next wait to claim once --cooldown (default 30s)
+has passed, so a consumer that cannot handle it does not take it again at
+once; --cooldown 0s puts it back at once. Each
+release counts as a failure, as does a lease that lapsed; past 5 the
+delivery goes to anomaly instead, and gw opens a super-agent item to
+resolve it. A delivery with a handover goes to that route instead.
+--version and --token refuse it as for ack.
 
 Output (--json): {"status":"released", the fields of DELIVERY as wait
 prints it, without event}.
@@ -290,16 +310,17 @@ stale_version, stale_token, schema_too_new, store (exit 1).
 `,
 		Setup: func(fs *flag.FlagSet) cli.Runner {
 			reason := fs.String("reason", "", "Why, noted on the delivery.")
+			cooldown := fs.Duration("cooldown", releaseCooldown, "Hand it out again only after `DURATION`.")
 			k := checkFlags(fs)
 			return func(ctx context.Context, env *cli.Env, args []string) (int, error) {
 				if len(args) != 1 {
 					return 0, cli.UsageError("invalid_input", "release takes one DELIVERY")
 				}
-				if *k.version < 0 {
-					return 0, cli.UsageError("invalid_input", "--version must be 1 or more")
+				if *k.version < 0 || *cooldown < 0 {
+					return 0, cli.UsageError("invalid_input", "--version must be 1 or more and --cooldown 0 or more")
 				}
 				return withDB(ctx, env, func(db dbHandle) error {
-					d, err := release(ctx, db, args[0], *reason, k.check(), time.Now())
+					d, err := release(ctx, db, args[0], *reason, *cooldown, k.check(), time.Now())
 					if err != nil {
 						return err
 					}
@@ -317,13 +338,14 @@ func queueCommand() *cli.Command {
 		Summary: "Show the open deliveries of each route.",
 		Details: `queue counts the deliveries of each route that are not acked or read, and with
 --route also lists them, oldest first. Owner deliveries count as queued,
-claimed or lease_expired, fyi copies as unread. --where KEY=VALUE (repeatable)
+claimed, lease_expired or anomaly, fyi copies as unread. --where KEY=VALUE (repeatable)
 counts only those whose event payload has KEY equal to VALUE. A claim whose lease ran out waits
 again: it counts as lease_expired, and its queued_at is in the oldest wait.
 
 Output (--json):
   {"status":"ok","routes":[{"route":R,"queued":N,"claimed":N,
-   "lease_expired":N,"unread":N,"oldest_queued_at":T,"oldest_wait_s":N}...],
+   "lease_expired":N,"unread":N,"anomaly":N,"oldest_queued_at":T,
+   "oldest_wait_s":N}...],
    "deliveries":[DELIVERY...]}
   deliveries  only with --route; DELIVERY as wait prints it, without event
 Routes with no open delivery are not listed, except --route.
@@ -358,8 +380,8 @@ Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
 						return nil
 					}
 					for _, q := range res.Routes {
-						fmt.Fprintf(env.Stdout, "%s: queued %d, claimed %d, lease_expired %d, unread %d, oldest wait %ds\n",
-							q.Route, q.Queued, q.Claimed, q.LeaseExpired, q.Unread, q.OldestWaitS)
+						fmt.Fprintf(env.Stdout, "%s: queued %d, claimed %d, lease_expired %d, unread %d, anomaly %d, oldest wait %ds\n",
+							q.Route, q.Queued, q.Claimed, q.LeaseExpired, q.Unread, q.Anomaly, q.OldestWaitS)
 					}
 					for _, d := range res.Deliveries {
 						fmt.Fprintf(env.Stdout, "  %s  %s  %s\n", d.ID, d.State, d.SourceID)
@@ -402,6 +424,18 @@ func withDB(ctx context.Context, env *cli.Env, fn func(dbHandle) error) (int, er
 				return 0, cli.Failure("stale_version", "%s", de.msg)
 			case "stale_token":
 				return 0, cli.Failure("stale_token", "%s", de.msg)
+			case "invalid_input":
+				return 0, cli.UsageError("invalid_input", "%s", de.msg)
+			case "already_owned":
+				return 0, cli.Failure("already_owned", "%s", de.msg)
+			case "already_held":
+				return 0, cli.Failure("already_held", "%s", de.msg)
+			case "hop_limit":
+				return 0, cli.Failure("hop_limit", "%s", de.msg)
+			case "not_anomaly":
+				return 0, cli.Failure("not_anomaly", "%s", de.msg)
+			case "not_allowed":
+				return 0, cli.Failure("not_allowed", "%s", de.msg)
 			}
 		}
 		return 0, dbError(err)
@@ -423,3 +457,119 @@ func checkFlags(fs *flag.FlagSet) checkFlagSet {
 }
 
 func (k checkFlagSet) check() stepCheck { return stepCheck{*k.version, *k.token} }
+
+func forwardCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "forward",
+		Args:    "DELIVERY",
+		Summary: "Hand a claimed delivery to the route that should own it.",
+		Details: `forward closes claimed owner DELIVERY as forwarded, noting --reason, and
+makes --to the owner of its event: --to's fyi copy, if it has one, becomes
+its owner delivery, a closed one is reopened, and otherwise one is queued.
+Failures, hops, requires and urgency go with it.
+
+A route never owns the same event twice (already_held), except the
+super-agent. After 3 routes, a forward goes to the super-agent whatever
+--to says; the super-agent may forward once more to a route that never
+held it (hop_limit after that: close it with a follow-up). --to that
+already has an open owner delivery of the event is refused
+(already_owned). --version and --token refuse it as for ack.
+
+Output (--json): {"status":"forwarded","delivery":DELIVERY,"to":DELIVERY},
+the closed delivery and --to's, as wait prints them without event.
+
+Exit codes:
+  0  Forwarded.
+  1  No such delivery, not claimed, stale, refused by the hop rules, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); not_found, not_claimed,
+stale_version, stale_token, already_owned, already_held, hop_limit,
+schema_too_new, store (exit 1).
+`,
+		Setup: func(fs *flag.FlagSet) cli.Runner {
+			to := cli.NonEmpty(fs, "to", "The `ROUTE` that should own it; required.", "a route")
+			reason := cli.NonEmpty(fs, "reason", "Why, as `TEXT`; required.", "text")
+			k := checkFlags(fs)
+			return func(ctx context.Context, env *cli.Env, args []string) (int, error) {
+				if len(args) != 1 {
+					return 0, cli.UsageError("invalid_input", "forward takes one DELIVERY")
+				}
+				if *k.version < 0 {
+					return 0, cli.UsageError("invalid_input", "--version must be 1 or more")
+				}
+				return withDB(ctx, env, func(db dbHandle) error {
+					from, target, err := forward(ctx, db, args[0], *to, *reason, k.check(), time.Now())
+					if err != nil {
+						return err
+					}
+					if env.JSON {
+						cli.WriteJSON(env.Stdout, map[string]any{"status": "forwarded", "delivery": from, "to": target})
+						return nil
+					}
+					fmt.Fprintf(env.Stdout, "status: forwarded\ndelivery: %s\nto: %s %s\n", from.ID, target.Route, target.ID)
+					return nil
+				})
+			}
+		},
+	}
+}
+
+func resolveCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "resolve",
+		Args:    "DELIVERY",
+		Summary: "Take a delivery out of anomaly: put it back, forward it, or close it.",
+		Details: `resolve is the super-agent's way out for DELIVERY in anomaly (it failed
+too often and is no longer handed out): --requeue puts it back in its
+queue with its failures reset; --to ROUTE --reason TEXT forwards it, as
+forward does without the hop rules; --follow-up ITEM or --no-follow-up
+REASON closes it (acked_how resolved). Only --by super-agent may. The
+super-agent item gw opened for it can be closed once it is resolved.
+
+Output (--json): {"status":"resolved","delivery":DELIVERY}: the delivery
+after a requeue or close, --to's after a forward.
+
+Exit codes:
+  0  Resolved.
+  1  No such delivery, not in anomaly, not allowed, already owned, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); not_found, not_anomaly,
+not_allowed, already_owned, schema_too_new, store (exit 1).
+`,
+		Setup: func(fs *flag.FlagSet) cli.Runner {
+			by := cli.NonEmpty(fs, "by", "super-agent, as a `NAME`; required.", "a name")
+			requeue := fs.Bool("requeue", false, "Put it back in its queue.")
+			to := cli.NonEmpty(fs, "to", "Forward it to `ROUTE`.", "a route")
+			reason := cli.NonEmpty(fs, "reason", "With --to: why, as `TEXT`.", "text")
+			item := cli.NonEmpty(fs, "follow-up", "Close it; `ITEM` carries the work on.", "an item")
+			none := cli.NonEmpty(fs, "no-follow-up", "Close it; nothing carries it on, because `REASON`.", "a reason")
+			return func(ctx context.Context, env *cli.Env, args []string) (int, error) {
+				if len(args) != 1 {
+					return 0, cli.UsageError("invalid_input", "resolve takes one DELIVERY")
+				}
+				how, n := "", 0
+				for name, on := range map[string]bool{"requeue": *requeue, "forward": *to != "", "close": *item != "" || *none != ""} {
+					if on {
+						how, n = name, n+1
+					}
+				}
+				if n != 1 || *item != "" && *none != "" {
+					return 0, cli.UsageError("invalid_input", "give one of --requeue, --to, --follow-up or --no-follow-up")
+				}
+				if how == "forward" && *reason == "" {
+					return 0, cli.UsageError("invalid_input", "--to needs --reason")
+				}
+				return withDB(ctx, env, func(db dbHandle) error {
+					d, err := resolveAnomaly(ctx, db, args[0], *by, how, *to, *reason, followUp{*item, *none}, time.Now())
+					if err != nil {
+						return err
+					}
+					printDelivery(env, "resolved", d, 0)
+					return nil
+				})
+			}
+		},
+	}
+}

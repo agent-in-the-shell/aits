@@ -158,6 +158,46 @@ var migrations = []string{
 		by      TEXT NOT NULL,
 		change  TEXT NOT NULL
 	) STRICT`,
+	// 16–20: failure handling and forwarding (#198): failures counts
+	// releases and lapsed leases, cooldown_until holds a released delivery
+	// back, hops lists the routes that owned it, handover names the route a
+	// held delivery goes to once its holder is done (#196 §5), and
+	// anomaly_item is the super-agent item opened when it failed too often
+	// (state anomaly). Rebuilt for the new state.
+	`CREATE TABLE deliveries_v3 (
+		id             TEXT PRIMARY KEY,
+		event_id       TEXT NOT NULL REFERENCES events (id),
+		route          TEXT NOT NULL,
+		role           TEXT NOT NULL DEFAULT 'owner' CHECK (role IN ('owner', 'fyi')),
+		state          TEXT NOT NULL CHECK (state IN ('queued', 'claimed', 'acked', 'unread', 'read', 'anomaly')),
+		urgent         INTEGER NOT NULL DEFAULT 0,
+		version        INTEGER NOT NULL DEFAULT 1,
+		token          TEXT NOT NULL DEFAULT '',
+		requires       TEXT NOT NULL DEFAULT '{}',
+		queued_at      TEXT NOT NULL,
+		claimed_at     TEXT NOT NULL DEFAULT '',
+		lease_until    TEXT NOT NULL DEFAULT '',
+		claims         INTEGER NOT NULL DEFAULT 0,
+		released       TEXT NOT NULL DEFAULT '',
+		acked_at       TEXT NOT NULL DEFAULT '',
+		acked_how      TEXT NOT NULL DEFAULT '',
+		evidence       TEXT NOT NULL DEFAULT '{}',
+		follow_up      TEXT NOT NULL DEFAULT '{}',
+		failures       INTEGER NOT NULL DEFAULT 0,
+		cooldown_until TEXT NOT NULL DEFAULT '',
+		hops           TEXT NOT NULL DEFAULT '[]',
+		handover       TEXT NOT NULL DEFAULT '',
+		anomaly_item   TEXT NOT NULL DEFAULT '',
+		UNIQUE (event_id, route)
+	) STRICT`,
+	`INSERT INTO deliveries_v3 (id, event_id, route, role, state, urgent, version, token, requires, queued_at,
+		claimed_at, lease_until, claims, released, acked_at, acked_how, evidence, follow_up, hops)
+		SELECT id, event_id, route, role, state, urgent, version, token, requires, queued_at, claimed_at,
+		lease_until, claims, released, acked_at, acked_how, evidence, follow_up,
+		CASE role WHEN 'owner' THEN json_array(route) ELSE '[]' END FROM deliveries`,
+	`DROP TABLE deliveries`,
+	`ALTER TABLE deliveries_v3 RENAME TO deliveries`,
+	`CREATE INDEX deliveries_route_state ON deliveries (route, state, queued_at)`,
 }
 
 // openDB opens dir/gw.db, creating it 0600 (P7), and migrates it to the

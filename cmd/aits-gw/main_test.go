@@ -240,7 +240,7 @@ func (h *home) put(args ...string) putResult {
 // closed when the test ends.
 func (h *home) db() *sql.DB {
 	h.t.Helper()
-	db, err := sql.Open("sqlite", filepath.Join(h.aits, "gw", "gw.db"))
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(h.aits, "gw", "gw.db")+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestAcceptance(t *testing.T) {
 	if r.Kind != "report.ready" || r.SourceID != "2026-11-21-am" {
 		t.Errorf("put result %+v", r)
 	}
-	want := status{Status: "ok", Spooled: 1, SchemaVersion: 15}
+	want := status{Status: "ok", Spooled: 1, SchemaVersion: 20}
 	if st := h.status(); !reflect.DeepEqual(st, want) {
 		t.Errorf("status before serve = %+v, want %+v", st, want)
 	}
@@ -295,7 +295,7 @@ func TestPutText(t *testing.T) {
 		t.Fatalf("put: code=%d stdout=%q stderr=%q", out.code, out.stdout, out.stderr)
 	}
 	out = h.run("status")
-	for _, line := range []string{"serving: false", "spooled: 1", "rejected: 0", "events: 0", "duplicates: 0", "last_ingested_at: ", "schema_version: 15"} {
+	for _, line := range []string{"serving: false", "spooled: 1", "rejected: 0", "events: 0", "duplicates: 0", "last_ingested_at: ", "schema_version: 20"} {
 		if !strings.Contains(out.stdout, line+"\n") {
 			t.Errorf("status text lacks %q: %q", line, out.stdout)
 		}

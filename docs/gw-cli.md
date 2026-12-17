@@ -19,6 +19,8 @@ Commands:
   wait      Claim the oldest queued delivery of a route, waiting until there is one.
   ack       Mark a delivery handled.
   release   Put a claimed delivery back in its queue.
+  forward   Hand a claimed delivery to the route that should own it.
+  resolve   Take a delivery out of anomaly: put it back, forward it, or close it.
   queue     Show the open deliveries of each route.
   decision  Keep decisions that wait for the user.
   item      Keep task items that outlive agents, and send their results to whoever waits.
@@ -457,13 +459,19 @@ DELIVERY is:
    "queued_at":T,"lease_until":T,"claims":N,"released":"T REASON",
    "requires":{KEY:TEXT},"acked_at":T,
    "acked_how":"ack|done|moved|gone|expired|read",
-   "follow_up":{"item":ID}|{"none":REASON},"source_id":…}
+   "follow_up":{"item":ID}|{"none":REASON}|{"forwarded":R,…},
+   "failures":N,"cooldown_until":T,"hops":[R...],"handover":R,
+   "anomaly_item":ID,"source_id":…}
   T is a UTC time, 2006-01-02T15:04:05.000000000Z. An event has one owner
   delivery (d-…), claimed and acked, and an fyi copy (f-…) for each other
   route a rule with "role":"fyi" names, read when wait hands it out.
   version counts the changes to the delivery. claims counts the times it was
   claimed; released is the last release, if any; follow_up is what its ack
-  said comes next. urgent is left out when false.
+  said comes next. failures counts releases and lapsed leases; past 5 the
+  delivery goes to anomaly (no longer handed out) and gw opens a
+  super-agent item, anomaly_item, to resolve it. hops are the routes that
+  owned it; handover is the route it goes to once its holder is done.
+  urgent and empty fields are left out.
 On --timeout: {"status":"timeout"}. Stopped by a signal: {"status":"stopped"}.
 Without --json: the delivery's fields, one "name: value" line each, then the
 event's payload.
@@ -525,14 +533,20 @@ Usage: aits-gw release [flags] DELIVERY
 Put a claimed delivery back in its queue.
 
 Flags:
-  --json           Print the result, or the error, as JSON on stdout.
-  --reason string  Why, noted on the delivery.
-  --token TOKEN    Refuse unless the delivery is still claimed with TOKEN, as wait printed it.
-  --version N      Refuse unless the delivery is still at version N.
+  --cooldown DURATION  Hand it out again only after DURATION. (default 30s)
+  --json               Print the result, or the error, as JSON on stdout.
+  --reason string      Why, noted on the delivery.
+  --token TOKEN        Refuse unless the delivery is still claimed with TOKEN, as wait printed it.
+  --version N          Refuse unless the delivery is still at version N.
 
-release puts claimed DELIVERY back in its route's queue at once, in its old
-place, noting --reason, for the next wait to claim. --version and --token
-refuse it as for ack.
+release puts claimed DELIVERY back in its route's queue, in its old place,
+noting --reason, for the next wait to claim once --cooldown (default 30s)
+has passed, so a consumer that cannot handle it does not take it again at
+once; --cooldown 0s puts it back at once. Each
+release counts as a failure, as does a lease that lapsed; past 5 the
+delivery goes to anomaly instead, and gw opens a super-agent item to
+resolve it. A delivery with a handover goes to that route instead.
+--version and --token refuse it as for ack.
 
 Output (--json): {"status":"released", the fields of DELIVERY as wait
 prints it, without event}.
@@ -544,6 +558,80 @@ Exit codes:
 
 Errors: unknown_flag, invalid_input (exit 2); not_found, not_claimed,
 stale_version, stale_token, schema_too_new, store (exit 1).
+```
+
+## aits-gw forward
+
+```text
+Usage: aits-gw forward [flags] DELIVERY
+
+Hand a claimed delivery to the route that should own it.
+
+Flags:
+  --json         Print the result, or the error, as JSON on stdout.
+  --reason TEXT  Why, as TEXT; required.
+  --to ROUTE     The ROUTE that should own it; required.
+  --token TOKEN  Refuse unless the delivery is still claimed with TOKEN, as wait printed it.
+  --version N    Refuse unless the delivery is still at version N.
+
+forward closes claimed owner DELIVERY as forwarded, noting --reason, and
+makes --to the owner of its event: --to's fyi copy, if it has one, becomes
+its owner delivery, a closed one is reopened, and otherwise one is queued.
+Failures, hops, requires and urgency go with it.
+
+A route never owns the same event twice (already_held), except the
+super-agent. After 3 routes, a forward goes to the super-agent whatever
+--to says; the super-agent may forward once more to a route that never
+held it (hop_limit after that: close it with a follow-up). --to that
+already has an open owner delivery of the event is refused
+(already_owned). --version and --token refuse it as for ack.
+
+Output (--json): {"status":"forwarded","delivery":DELIVERY,"to":DELIVERY},
+the closed delivery and --to's, as wait prints them without event.
+
+Exit codes:
+  0  Forwarded.
+  1  No such delivery, not claimed, stale, refused by the hop rules, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); not_found, not_claimed,
+stale_version, stale_token, already_owned, already_held, hop_limit,
+schema_too_new, store (exit 1).
+```
+
+## aits-gw resolve
+
+```text
+Usage: aits-gw resolve [flags] DELIVERY
+
+Take a delivery out of anomaly: put it back, forward it, or close it.
+
+Flags:
+  --by NAME              super-agent, as a NAME; required.
+  --follow-up ITEM       Close it; ITEM carries the work on.
+  --json                 Print the result, or the error, as JSON on stdout.
+  --no-follow-up REASON  Close it; nothing carries it on, because REASON.
+  --reason TEXT          With --to: why, as TEXT.
+  --requeue              Put it back in its queue.
+  --to ROUTE             Forward it to ROUTE.
+
+resolve is the super-agent's way out for DELIVERY in anomaly (it failed
+too often and is no longer handed out): --requeue puts it back in its
+queue with its failures reset; --to ROUTE --reason TEXT forwards it, as
+forward does without the hop rules; --follow-up ITEM or --no-follow-up
+REASON closes it (acked_how resolved). Only --by super-agent may. The
+super-agent item gw opened for it can be closed once it is resolved.
+
+Output (--json): {"status":"resolved","delivery":DELIVERY}: the delivery
+after a requeue or close, --to's after a forward.
+
+Exit codes:
+  0  Resolved.
+  1  No such delivery, not in anomaly, not allowed, already owned, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); not_found, not_anomaly,
+not_allowed, already_owned, schema_too_new, store (exit 1).
 ```
 
 ## aits-gw queue
@@ -560,13 +648,14 @@ Flags:
 
 queue counts the deliveries of each route that are not acked or read, and with
 --route also lists them, oldest first. Owner deliveries count as queued,
-claimed or lease_expired, fyi copies as unread. --where KEY=VALUE (repeatable)
+claimed, lease_expired or anomaly, fyi copies as unread. --where KEY=VALUE (repeatable)
 counts only those whose event payload has KEY equal to VALUE. A claim whose lease ran out waits
 again: it counts as lease_expired, and its queued_at is in the oldest wait.
 
 Output (--json):
   {"status":"ok","routes":[{"route":R,"queued":N,"claimed":N,
-   "lease_expired":N,"unread":N,"oldest_queued_at":T,"oldest_wait_s":N}...],
+   "lease_expired":N,"unread":N,"anomaly":N,"oldest_queued_at":T,
+   "oldest_wait_s":N}...],
    "deliveries":[DELIVERY...]}
   deliveries  only with --route; DELIVERY as wait prints it, without event
 Routes with no open delivery are not listed, except --route.

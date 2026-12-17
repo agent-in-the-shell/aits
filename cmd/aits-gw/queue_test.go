@@ -23,6 +23,11 @@ type deliveryOut struct {
 	Version    int               `json:"version"`
 	Token      string            `json:"token"`
 	FollowUp   map[string]string `json:"follow_up"`
+	Failures   int               `json:"failures"`
+	Cooldown   string            `json:"cooldown_until"`
+	Hops       []string          `json:"hops"`
+	Handover   string            `json:"handover"`
+	Anomaly    string            `json:"anomaly_item"`
 	LeaseUntil string            `json:"lease_until"`
 	Claims     int               `json:"claims"`
 	Released   string            `json:"released"`
@@ -46,6 +51,7 @@ type queueOut struct {
 		Claimed        int    `json:"claimed"`
 		LeaseExpired   int    `json:"lease_expired"`
 		Unread         int    `json:"unread"`
+		Anomaly        int    `json:"anomaly"`
 		OldestQueuedAt string `json:"oldest_queued_at"`
 		OldestWaitS    int64  `json:"oldest_wait_s"`
 	} `json:"routes"`
@@ -179,7 +185,7 @@ func TestQueue(t *testing.T) {
 	wantError(t, "ack unknown", h.run("ack", "d-nope", "--json"), 1, "not_found")
 
 	// release puts it back; the next wait claims it again.
-	out = h.run("release", l.Delivery, "--json", "--reason", "for another lead")
+	out = h.run("release", l.Delivery, "--json", "--reason", "for another lead", "--cooldown", "0s")
 	var rel deliveryOut
 	decode(t, out.stdout, &rel)
 	if out.code != 0 || rel.State != "queued" || !strings.HasSuffix(rel.Released, " for another lead") {

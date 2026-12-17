@@ -53,7 +53,11 @@ func putInternal(ctx context.Context, c *sql.Conn, kind, object string, version 
 	if role == roleFYI {
 		did, state = "f-"+id+"-"+route, "unread"
 	}
-	_, err = c.ExecContext(ctx, `INSERT INTO deliveries (id, event_id, route, role, state, queued_at)
-		VALUES (?, ?, ?, ?, ?, ?)`, did, id, route, role, state, ts(now))
+	hops := "[]"
+	if role == roleOwner {
+		hops = jsonString([]string{route})
+	}
+	_, err = c.ExecContext(ctx, `INSERT INTO deliveries (id, event_id, route, role, state, queued_at, hops)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, did, id, route, role, state, ts(now), hops)
 	return err
 }

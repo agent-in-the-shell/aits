@@ -607,6 +607,23 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   `aits-gw queue [--route R] --json` shows
   what waits and for how long. serve acks a delivery itself when the inbox's
   consumer files, moves or removes its file, so do not ack those.
+- A delivery you cannot handle now: `aits-gw release DELIVERY --token T
+  --reason TEXT [--cooldown 30s]` puts it back after the cooldown. Each
+  release, and each lease that lapses, counts in `failures`; past 5 it goes
+  to `anomaly` (no longer handed out; `queue` counts it) and gw opens a
+  super-agent item for it (`anomaly_item`), which cannot close until the
+  super-agent runs `aits-gw resolve DELIVERY --by super-agent --requeue |
+  --to ROUTE --reason TEXT | --follow-up ITEM | --no-follow-up REASON`
+  (status `resolved`; `not_anomaly` if it is not in anomaly).
+- A delivery that belongs to another route: `aits-gw forward DELIVERY --to
+  ROUTE --reason TEXT --token T` (status `forwarded`): your copy closes and
+  the target's becomes the owner delivery (its fyi copy is upgraded). A
+  route never owns an event twice (`already_held`; the super-agent may);
+  after 3 routes a forward goes to the super-agent, which may forward once
+  more (`hop_limit` after that). When an item moves (`item transfer`,
+  `item merge`), its queued deliveries move with it, and a claimed one
+  carries a `handover`: once you ack it, the new owner gets an fyi copy if
+  you named a follow-up item, or the delivery itself if you did not.
 - Work that has to outlive a conversation is a task item in gw. Open one
   with `aits-gw item open --owner ROUTE --key KIND:ACTION:OBJECT --title
   TEXT --by NAME --due 48h [--remind 24h] [--event EVENT_ID] --json`
