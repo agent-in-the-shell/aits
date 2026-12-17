@@ -326,7 +326,10 @@ func closeItem(ctx context.Context, db *sql.DB, id, status, by, text string, ver
 			return err
 		}
 		it.Status, it.Result, it.ClosedAt, it.ClosedBy = status, text, ts(now), by
-		return finishItem(ctx, c, it, by, map[string]any{"closed": status, "result": text}, now)
+		if err := finishItem(ctx, c, it, by, map[string]any{"closed": status, "result": text}, now); err != nil {
+			return err
+		}
+		return itemDecisions(ctx, c, it, "", "", now)
 	})
 	return it, err
 }
@@ -415,6 +418,9 @@ func transferItem(ctx context.Context, db *sql.DB, id, by, to, reason string, ve
 		if err := moveRelated(ctx, c, it, from, now); err != nil {
 			return err
 		}
+		if err := itemDecisions(ctx, c, it, from, "", now); err != nil {
+			return err
+		}
 		return putInternal(ctx, c, itemKind+"assigned", it.ID, it.Version, to, roleOwner, itemPayload(it), now)
 	})
 	return it, merged, err
@@ -465,6 +471,9 @@ func mergeConn(ctx context.Context, c *sql.Conn, it *Item, into, by, reason stri
 		if err := moveRelated(ctx, c, &Item{ID: y.ID, Owner: y.Owner, Related: it.Related}, it.Owner, now); err != nil {
 			return nil, err
 		}
+	}
+	if err := itemDecisions(ctx, c, &Item{ID: it.ID, Owner: y.Owner, Status: itemOpen}, it.Owner, y.ID, now); err != nil {
+		return nil, err
 	}
 	if by != y.Owner {
 		if err := putInternal(ctx, c, itemKind+"assigned", y.ID, y.Version, y.Owner, roleOwner, itemPayload(y), now); err != nil {
