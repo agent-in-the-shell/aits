@@ -131,7 +131,7 @@ func parseRoutes(path string, b []byte) (*Routes, error) {
 			return nil, bad("kind %q %s", k, why)
 		}
 		if k == inboxKind || internalKind(k) {
-			return nil, bad("kind %q is aits-gw's own: inbox.file is always routed, decision.* and item.* never", k)
+			return nil, bad("kind %q is aits-gw's own: inbox.file is always routed; decision.*, item.*, escalation.* and producer.* never", k)
 		}
 		if spec := r.Kinds[k]; spec.ExpireAfter != "" {
 			d, err := time.ParseDuration(spec.ExpireAfter)

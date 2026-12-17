@@ -700,6 +700,15 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   untold decisions, results `to_relay`, overdue items, `open_items` per
   owner, anomalies, `escalations` and `at_user` (those at the health tier)
   for the super-agent's daily summary.
+- `aits-gw health [--producer NAME=DURATION] [--super-agent 6h] [--spool 5m] [--clock 5m] --json`
+  checks once and fails with `unhealthy` (exit 1, one `KEY: message` per
+  incident: `serve_down`, `spool_stalled`, `clock_stalled`,
+  `producer_silent:NAME`, `producer_behind:NAME`, `super_agent_idle`,
+  `escalated:OBJECT:WHY`), else `{"status":"ok"}`. It notifies nobody: run
+  it from the OS scheduler as `aits job run gw-health --on-alert NOTIFIER --
+  aits-gw health`. A producer reports each scan with `aits-gw event put
+  producer.heartbeat --source-id NAME-TIME producer=NAME
+  oldest_unconfirmed_s=N` (recorded, never routed).
 - Decisions that wait for the user live in gw, not only in a conversation
   or a status file. Raise one with `aits-gw decision open --owner ROUTE
   --raised-by NAME --question TEXT [--key KEY] [--option ID=LABEL...
