@@ -108,11 +108,14 @@ func (s sched) list(t *testing.T) (jobList, []heartbeat) {
 // a job for another host or never due does not run, and job list shows the
 // heartbeat.
 func TestJobSchedCatchesUp(t *testing.T) {
+	// Miss several hourly ticks, with the next one about half an hour away.
+	// Crossing a minute boundary while watching for duplicates is then harmless.
+	now := time.Now()
 	s := newSched(t, fmt.Sprintf(`{"path": "/usr/bin:/bin", "jobs": [
-	  {"name": "tick", "schedule": "* * * * *", "command": ["/bin/sh", "-c", "echo PATH=$PATH"]},
+	  {"name": "tick", "schedule": "%d * * * *", "command": ["/bin/sh", "-c", "echo PATH=$PATH"]},
 	  {"name": "never", "schedule": "0 0 30 2 *", "command": ["/bin/echo"]},
-	  {"name": "elsewhere", "schedule": "* * * * *", "hosts": ["not-%s"], "command": ["/bin/echo"]}]}`, shortHost(t)))
-	s.lastChecked(t, time.Now().Add(-time.Hour))
+	  {"name": "elsewhere", "schedule": "* * * * *", "hosts": ["not-%s"], "command": ["/bin/echo"]}]}`, (now.Minute()+30)%60, shortHost(t)))
+	s.lastChecked(t, now.Add(-4*time.Hour))
 	cmd, stdout, stderr := s.start(t)
 	waitUntil(t, "a run", func() bool { return strings.Contains(stdout.String(), "\n") })
 	time.Sleep(500 * time.Millisecond) // room for a wrong second run
