@@ -21,6 +21,7 @@ Commands:
   release   Put a claimed delivery back in its queue.
   queue     Show the open deliveries of each route.
   decision  Keep decisions that wait for the user.
+  item      Keep task items that outlive agents, and send their results to whoever waits.
   help      Show help for aits-gw or one of its commands.
 
 Run 'aits-gw COMMAND --help' for details.
@@ -798,6 +799,385 @@ Exit codes:
   2  Usage error or invalid input.
 
 Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
+```
+
+## aits-gw item
+
+```text
+Usage: aits-gw item COMMAND
+
+Keep task items that outlive agents, and send their results to whoever waits.
+
+Commands:
+  open      Open a task item, or retrieve the open one with the same owner and key.
+  show      Show one task item.
+  list      List task items.
+  done      Close a task item as done, with its result.
+  reject    Close a task item its owner will not do, with the reason.
+  fail      Close a task item its owner could not do, with the reason.
+  withdraw  Withdraw a task item nobody needs any more, with the reason.
+  extend    Move a task item's due time, with the reason.
+  transfer  Hand a task item to another route.
+  merge     Close a task item into another open item that does the same work.
+  relayed   Note that the super-agent told the user an item's result.
+
+Run 'aits-gw item COMMAND --help' for details.
+
+Errors: unknown_command, unknown_flag (exit 2).
+```
+
+## aits-gw item open
+
+```text
+Usage: aits-gw item open [flags]
+
+Open a task item, or retrieve the open one with the same owner and key.
+
+Flags:
+  --ack DELIVERY        Ack owner DELIVERY in the same transaction.
+  --by NAME             Who opens it: a route NAME, user or gw; required.
+  --delivery-version N  With --ack: refuse unless the delivery is at version N.
+  --due DURATION        When it is due, as a DURATION from now or an RFC 3339 time; required.
+  --event EVENT_ID      A related EVENT_ID. Repeatable.
+  --evidence KEY=VALUE  With --ack: evidence KEY=VALUE. Repeatable.
+  --json                Print the result, or the error, as JSON on stdout.
+  --key KEY             Dedup KEY: kind, action and object, e.g. task:fix:job-x; required.
+  --owner ROUTE         The ROUTE that owns the item; required.
+  --remind DURATION     When to remind its owner, as a DURATION or time before --due.
+  --title TEXT          What is to be done, as TEXT; required.
+  --token TOKEN         With --ack: the claim's TOKEN.
+
+A task item is work that has to outlive an agent's conversation: what a lead
+was asked to do, or a job that needs fixing (#199). gw keeps it with its
+owner route, its opener (a route, "user" for what the user asked directly,
+or "gw"), its followers, a due time, the events related to it and its
+result. When it closes, gw sends an item.result event to its owner, its
+opener and its followers, except whoever closed it; a result for the user
+goes to the super-agent and the item is flagged to_relay until "item
+relayed". A new item whose owner did not open it is sent to the owner as
+an item.assigned event; "aits-gw wait --route OWNER" delivers both.
+
+Every change bumps the item's version. done, reject, fail, withdraw,
+extend, transfer and merge take --version N, the version you read, and fail
+with stale_version if the item changed since (for example a new related
+event arrived): read it again and decide again.
+
+Statuses: open, then done, rejected, failed, withdrawn or merged.
+
+ITEM (--json): {"id":"item-YYYYMMDD-…","key":…,"title":…,"owner":R,
+  "opener":R|"user"|"gw","followers":[R...],"status":…,"version":N,
+  "due_at":T,"remind_at":T,"extensions":N,"related":[EVENT_ID...],
+  "result":…,"merged_into":ID,"to_relay":true,"created_at":T,
+  "updated_at":T,"closed_at":T,"closed_by":NAME,
+  "history":[{"at","by","change"}...] (show --history only)}
+  T is a UTC time, 2006-01-02T15:04:05.000000000Z; empty fields are left out.
+
+open records an item for --owner. --key names the work as kind, action and
+object without any one occurrence's id, such as "task:fix:job-x", so the
+same work met again finds the same item: opening one whose (--owner, --key)
+is open retrieves it (status "retrieved"), adds --by as a follower, adds
+--event to its related events, and tells the owner with an fyi
+item.retrieved event unless --by is the owner. --due is required.
+
+--ack DELIVERY acks that owner delivery in the same transaction, with the
+item as its follow-up and its event among the item's related events, so a
+crash leaves either both or neither (#196 R3). --token, --delivery-version
+and --evidence check and complete the ack as for "aits-gw ack".
+
+Output (--json): {"status":"opened|retrieved","item":ITEM}.
+
+Exit codes:
+  0  Opened or retrieved.
+  1  The --ack delivery is missing, an fyi copy, stale or acked, or the database failed.
+  2  Usage error, invalid input, or evidence missing.
+
+Errors: unknown_flag, invalid_input, missing_evidence (exit 2); not_found,
+not_owner, not_open, stale_version, stale_token, schema_too_new, store
+(exit 1).
+```
+
+## aits-gw item show
+
+```text
+Usage: aits-gw item show [flags] ITEM
+
+Show one task item.
+
+Flags:
+  --history  Add the item's history.
+  --json     Print the result, or the error, as JSON on stdout.
+
+show prints ITEM; --history adds every change to it.
+
+Output (--json): {"status":"ok","item":ITEM}; ITEM as in "aits-gw item open
+--help".
+
+Exit codes:
+  0  Shown.
+  1  No such item, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); item_not_found,
+schema_too_new, store (exit 1).
+```
+
+## aits-gw item list
+
+```text
+Usage: aits-gw item list [flags]
+
+List task items.
+
+Flags:
+  --json           Print the result, or the error, as JSON on stdout.
+  --opener NAME    Only items opened by NAME.
+  --owner ROUTE    Only items owned by ROUTE.
+  --status STATUS  Which items: STATUS open, closed or all. (default open)
+  --to-relay       Only results still to relay to the user.
+
+list prints the items with --status (open, the default; closed; all),
+newest first, narrowed by --owner and --opener. --to-relay lists only the
+results the super-agent still has to tell the user.
+
+Output (--json): {"status":"ok","items":[ITEM...]}; ITEM as in "aits-gw item
+open --help".
+
+Exit codes:
+  0  Listed.
+  1  The database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
+```
+
+## aits-gw item done
+
+```text
+Usage: aits-gw item done [flags] ITEM
+
+Close a task item as done, with its result.
+
+Flags:
+  --by NAME      Who closes it, as a route NAME; required.
+  --json         Print the result, or the error, as JSON on stdout.
+  --result TEXT  The result, as TEXT; required.
+  --version N    The item's version you read, N; required.
+
+done closes open ITEM as done with --result. Only its owner
+may, as --by. The result goes to the owner, the opener and the followers,
+except --by, as item.result events.
+
+Output (--json): {"status":"done","item":ITEM}; ITEM as in "aits-gw
+item open --help".
+
+Exit codes:
+  0  Closed.
+  1  No such item, not open, not allowed, stale, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); item_not_found, not_open,
+not_allowed, stale_version, schema_too_new, store (exit 1).
+```
+
+## aits-gw item reject
+
+```text
+Usage: aits-gw item reject [flags] ITEM
+
+Close a task item its owner will not do, with the reason.
+
+Flags:
+  --by NAME      Who closes it, as a route NAME; required.
+  --json         Print the result, or the error, as JSON on stdout.
+  --reason TEXT  The reason, as TEXT; required.
+  --version N    The item's version you read, N; required.
+
+reject closes open ITEM as rejected with --reason. Only its owner
+may, as --by. The result goes to the owner, the opener and the followers,
+except --by, as item.result events.
+
+Output (--json): {"status":"rejected","item":ITEM}; ITEM as in "aits-gw
+item open --help".
+
+Exit codes:
+  0  Closed.
+  1  No such item, not open, not allowed, stale, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); item_not_found, not_open,
+not_allowed, stale_version, schema_too_new, store (exit 1).
+```
+
+## aits-gw item fail
+
+```text
+Usage: aits-gw item fail [flags] ITEM
+
+Close a task item its owner could not do, with the reason.
+
+Flags:
+  --by NAME      Who closes it, as a route NAME; required.
+  --json         Print the result, or the error, as JSON on stdout.
+  --reason TEXT  The reason, as TEXT; required.
+  --version N    The item's version you read, N; required.
+
+fail closes open ITEM as failed with --reason. Only its owner
+may, as --by. The result goes to the owner, the opener and the followers,
+except --by, as item.result events.
+
+Output (--json): {"status":"failed","item":ITEM}; ITEM as in "aits-gw
+item open --help".
+
+Exit codes:
+  0  Closed.
+  1  No such item, not open, not allowed, stale, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); item_not_found, not_open,
+not_allowed, stale_version, schema_too_new, store (exit 1).
+```
+
+## aits-gw item withdraw
+
+```text
+Usage: aits-gw item withdraw [flags] ITEM
+
+Withdraw a task item nobody needs any more, with the reason.
+
+Flags:
+  --by NAME      Who closes it, as a route NAME; required.
+  --json         Print the result, or the error, as JSON on stdout.
+  --reason TEXT  The reason, as TEXT; required.
+  --version N    The item's version you read, N; required.
+
+withdraw closes open ITEM as withdrawn with --reason. Only its opener (the super-agent for an item the user opened)
+may, as --by. The result goes to the owner, the opener and the followers,
+except --by, as item.result events.
+
+Output (--json): {"status":"withdrawn","item":ITEM}; ITEM as in "aits-gw
+item open --help".
+
+Exit codes:
+  0  Closed.
+  1  No such item, not open, not allowed, stale, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); item_not_found, not_open,
+not_allowed, stale_version, schema_too_new, store (exit 1).
+```
+
+## aits-gw item extend
+
+```text
+Usage: aits-gw item extend [flags] ITEM
+
+Move a task item's due time, with the reason.
+
+Flags:
+  --by NAME       Its owner's route NAME; required.
+  --due DURATION  The new due time, as a DURATION from now or an RFC 3339 time; required.
+  --json          Print the result, or the error, as JSON on stdout.
+  --reason TEXT   Why, as TEXT; required.
+  --version N     The item's version you read, N; required.
+
+extend moves open ITEM's due time to --due, noting --reason. Only its owner
+may, as --by, and at most 3 times; after that it fails with
+extension_limit, and an overdue item escalates instead.
+
+Output (--json): {"status":"extended","item":ITEM}.
+
+Exit codes:
+  0  Extended.
+  1  No such item, not open, not allowed, stale, at the limit, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); item_not_found, not_open,
+not_allowed, stale_version, extension_limit, schema_too_new, store (exit 1).
+```
+
+## aits-gw item transfer
+
+```text
+Usage: aits-gw item transfer [flags] ITEM
+
+Hand a task item to another route.
+
+Flags:
+  --by NAME      Its owner's route NAME; required.
+  --json         Print the result, or the error, as JSON on stdout.
+  --reason TEXT  Why, as TEXT; required.
+  --to ROUTE     The new owner ROUTE; required.
+  --version N    The item's version you read, N; required.
+
+transfer makes --to the owner of open ITEM, noting --reason, and sends --to
+an item.assigned event. Only its owner may, as --by. When --to already has
+an open item with the same key, ITEM is merged into that one instead
+(status "merged"), and that one is printed.
+
+Output (--json): {"status":"transferred|merged","item":ITEM}.
+
+Exit codes:
+  0  Transferred or merged.
+  1  No such item, not open, not allowed, stale, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); item_not_found, not_open,
+not_allowed, stale_version, schema_too_new, store (exit 1).
+```
+
+## aits-gw item merge
+
+```text
+Usage: aits-gw item merge [flags] ITEM
+
+Close a task item into another open item that does the same work.
+
+Flags:
+  --by NAME      Its owner's route NAME; required.
+  --into ITEM    The open ITEM that takes the work; required.
+  --json         Print the result, or the error, as JSON on stdout.
+  --reason TEXT  Why, as TEXT; required.
+  --version N    The item's version you read, N; required.
+
+merge closes open ITEM as merged into open item --into, noting --reason:
+ITEM's opener and followers follow --into, and its related events move
+there, so its result reaches them. Only ITEM's owner may, as --by.
+
+Output (--json): {"status":"merged","item":ITEM}, ITEM now merged.
+
+Exit codes:
+  0  Merged.
+  1  No such item, not open, not allowed, stale, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); item_not_found, not_open,
+not_allowed, stale_version, schema_too_new, store (exit 1).
+```
+
+## aits-gw item relayed
+
+```text
+Usage: aits-gw item relayed [flags] ITEM
+
+Note that the super-agent told the user an item's result.
+
+Flags:
+  --by NAME  super-agent, as a NAME; required.
+  --json     Print the result, or the error, as JSON on stdout.
+
+relayed clears ITEM's to_relay flag once the super-agent has told the user
+its result. Only the super-agent may, as --by super-agent; the item may be
+closed.
+
+Output (--json): {"status":"relayed","item":ITEM}.
+
+Exit codes:
+  0  Relayed.
+  1  No such item, nothing to relay, not allowed, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); item_not_found, not_open,
+not_allowed, schema_too_new, store (exit 1).
 ```
 
 ## aits-gw help

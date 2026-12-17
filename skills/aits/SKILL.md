@@ -607,6 +607,39 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   `aits-gw queue [--route R] --json` shows
   what waits and for how long. serve acks a delivery itself when the inbox's
   consumer files, moves or removes its file, so do not ack those.
+- Work that has to outlive a conversation is a task item in gw. Open one
+  with `aits-gw item open --owner ROUTE --key KIND:ACTION:OBJECT --title
+  TEXT --by NAME --due 48h [--remind 24h] [--event EVENT_ID] --json`
+  (`--by user` when the user asked directly, `gw` for gw's own). The key
+  names the work without any one occurrence's id (`task:fix:job-x`, not a
+  run id), so meeting the same work again returns the open item (status
+  `retrieved`) and adds you as a follower. To act on a delivery, open the
+  item and ack the delivery in one step: `item open ... --ack DELIVERY
+  --token T` (the item becomes the ack's follow-up; on any error neither
+  happens). A new item for another owner reaches it as an `item.assigned`
+  delivery; a retrieve by someone else as an fyi `item.retrieved`.
+- Close an item with `aits-gw item done ITEM --by OWNER --result TEXT
+  --version N` (status `done`), `aits-gw item reject` or
+  `aits-gw item fail` with `--reason TEXT` instead (status `rejected`,
+  `failed`), or
+  `aits-gw item withdraw ITEM --by OPENER --reason TEXT --version N`
+  (status `withdrawn`; the super-agent withdraws for the user).
+  `--version` is the one you read: `stale_version` means something
+  changed, such as a new related event; read the item and decide again.
+  The result reaches the owner, the opener and the followers, except the
+  closer, as `item.result` deliveries; the user's goes to the super-agent,
+  which tells the user and then runs `aits-gw item relayed ITEM --by
+  super-agent` (status `relayed`).
+- `aits-gw item extend ITEM --by OWNER --due D --reason TEXT --version N`
+  (status `extended`; at most 3 times, then `extension_limit`).
+  `aits-gw item transfer ITEM --by OWNER --to ROUTE --reason TEXT
+  --version N` (status `transferred`, or `merged` when the target already
+  has an open item of the same key). `aits-gw item merge ITEM --by OWNER
+  --into ITEM --reason TEXT --version N` (status `merged`).
+  `aits-gw item show ITEM [--history]` and `aits-gw item list [--status
+  open|closed|all] [--owner R] [--opener N] [--to-relay]` read them. With
+  `--ack`, `--delivery-version N` checks the delivery as `ack --version`
+  does.
 - Decisions that wait for the user live in gw, not only in a conversation
   or a status file. Raise one with `aits-gw decision open --owner ROUTE
   --raised-by NAME --question TEXT [--key KEY] [--option ID=LABEL...
