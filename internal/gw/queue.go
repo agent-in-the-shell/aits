@@ -521,7 +521,7 @@ func expireDeliveries(ctx context.Context, db *sql.DB, r *Routes, now time.Time)
 		res, err := db.ExecContext(ctx, `UPDATE deliveries SET state = CASE role WHEN 'fyi' THEN 'read' ELSE 'acked' END,
 			acked_at = ?, acked_how = 'expired', lease_until = '', token = '', version = version + 1
 			WHERE state IN ('queued', 'claimed', 'unread') AND NOT (state = 'claimed' AND lease_until >= ?) AND queued_at < ?
-			AND event_id IN (SELECT id FROM events WHERE kind = ?)`, ts(now), ts(now), ts(now.Add(-spec.expireAfter)), kind)
+			AND event_id IN (SELECT id FROM events WHERE kind = ? AND json_extract(payload, '$.dispatch') IS NULL)`, ts(now), ts(now), ts(now.Add(-spec.expireAfter)), kind)
 		if err != nil {
 			return n, err
 		}

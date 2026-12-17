@@ -391,6 +391,9 @@ func closeDecisionConn(ctx context.Context, c *sql.Conn, d *Decision, status, by
 	if err := saveDecision(ctx, c, d, by, change, now); err != nil {
 		return err
 	}
+	if err := endDispatches(ctx, c, d.ID, now); err != nil {
+		return err
+	}
 	var to []string
 	for _, r := range []string{d.Owner, d.Executor} {
 		if r != by && !slices.Contains(to, r) {

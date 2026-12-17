@@ -657,6 +657,27 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   open|closed|all] [--owner R] [--opener N] [--to-relay]` read them. With
   `--ack`, `--delivery-version N` checks the delivery as `ack --version`
   does.
+- Before telling a worker to do a step, record it: `aits-gw dispatch record
+  --item ITEM --worker NAME [--step TEXT] --by OWNER [--ack DELIVERY --token
+  T] --json` (status `recorded`) prints a dispatch id (`dsp-…`); give it to
+  the worker with the step. The worker's events carry it as payload
+  `dispatch=ID` (and `dispatch_state=done` or `gone` when the step ends or
+  the worker disappears): gw routes them to the item's owner before the
+  routes file, never expires them, and moves the record from `preparing` to
+  `sent`, `finished` or `interrupted`. A new step on the item supersedes the
+  active one. A worker may leave the id on what it creates, such as a PR
+  trailer `AITS-Dispatch: dsp-…`; a producer that reads it sends
+  `dispatch_hint=ID`, used only while the item is open.
+  `aits-gw dispatch sent DSP --by OWNER` (status `sent`) confirms the
+  worker took it.
+- After a restart, a step still `preparing` is checked with
+  `aits-gw dispatch verify DSP --by OWNER --seen-until TIME
+  --worker-alive|--worker-gone`
+  (`--seen-until`: how far the producer has confirmed the worker's events):
+  `verdict` `wait` (check again later), `resend` (resend with the same id),
+  `interrupted` (it may have run: check its output before a new step) or
+  `known`. `aits-gw dispatch show DSP` and `aits-gw dispatch list [--item
+  ITEM] [--active]` read them.
 - Decisions that wait for the user live in gw, not only in a conversation
   or a status file. Raise one with `aits-gw decision open --owner ROUTE
   --raised-by NAME --question TEXT [--key KEY] [--option ID=LABEL...
