@@ -661,19 +661,36 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   or a status file. Raise one with `aits-gw decision open --owner ROUTE
   --raised-by NAME --question TEXT [--key KEY] [--option ID=LABEL...
   --recommend ID] --why TEXT [--link LABEL=URL] [--due 24h] [--expires 7d]
-  [--executor ROUTE] [--supersedes ID] --json`: status `opened`, or
-  `updated` when (owner, key) is already open (dedup). `--why` is required.
-- Record the user's answer only when the user gave it:
+  [--executor ROUTE] [--supersedes ID] [--item ITEM] [--urgent] --json`:
+  status `opened` (decision status `untold`), or `updated` when (owner,
+  key) is already open (dedup). `--why` is required. gw sends the
+  super-agent a `decision.to_tell` delivery (urgent with `--urgent`); only
+  the super-agent tells the user, then runs `aits-gw decision told DEC --by
+  super-agent` (status `told`). An untold decision never expires;
+  `decision told` gives it at least an hour. `--item` ties it to a task
+  item: it moves with the item and is withdrawn when the item closes.
+- Record the user's answer only when the user gave it, in the agent the
+  user answered:
   `aits-gw decision answer DEC --option ID [--text TEXT] [--by user]
   [--via chat] --json`
-  (status `answered`). The answer is queued to the executor as a
-  `decision.answered` event that `aits-gw wait --route EXECUTOR` delivers.
-  Never answer from a recommendation.
-- The executor reports `aits-gw decision executed DEC --by NAME [--result
-  URL]` (status `executed`); a decision no longer needed is
+  (status `answered`). Each answer bumps `answer_seq` and is queued to the
+  executor as a `decision.answered` event that `aits-gw wait --route
+  EXECUTOR` delivers. Never answer from a recommendation. An answer to a
+  closed decision fails `not_open` but is recorded, and the super-agent gets
+  a `decision.late_answer` delivery.
+- The executor acts only on the latest answer: `aits-gw decision executing
+  DEC --by ROUTE --seq N` (status `executing`; `stale_answer` if the user
+  answered again since), or in one step with the answer's delivery,
+  `aits-gw ack DELIVERY --token T --executing DEC --seq N`. Then
+  `aits-gw decision executed DEC --by NAME [--result URL]` (status
+  `executed`), or `aits-gw decision decline DEC --by ROUTE --reason TEXT`
+  (status `declined`) to not carry it out. A decision no longer needed is
   `aits-gw decision withdraw DEC --by NAME --reason TEXT` (status
-  `withdrawn`). serve
-  expires open ones past `--expires` and queues `decision.expired`.
+  `withdrawn`); `aits-gw decision extend DEC --by OWNER --expires D
+  --reason TEXT` (status `extended`, at most 3 times) moves its expiry.
+  serve expires told ones past `--expires`. When a decision closes, its
+  owner and executor get a `decision.result` delivery, and the super-agent
+  an fyi copy if it told the user.
 - `aits-gw decision list [--status open|answered|withdrawn|expired|all]
   [--owner ROUTE] [--due] --json` lists them (`--due`: open and past due, to
   remind the user); `aits-gw decision show DEC --json` adds the history.

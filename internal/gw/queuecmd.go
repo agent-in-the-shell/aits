@@ -232,6 +232,11 @@ require one. --version N refuses the ack if the delivery changed since it
 was read at version N, and --token TOKEN if it is no longer claimed with
 the token wait printed (its lease ran out, or it was claimed again).
 
+--executing DECISION --seq N marks that decision executing, as "aits-gw
+decision executing" does with --by this delivery's route, and acks the
+delivery with the decision as its follow-up, in one step: neither happens
+if either fails (stale_answer, not_answered, not_allowed).
+
 Output (--json): {"status":"acked", the fields of DELIVERY as wait prints
 it, without event}.
 
@@ -241,20 +246,25 @@ Exit codes:
   2  Usage error, invalid input, or evidence missing.
 
 Errors: unknown_flag, invalid_input, missing_evidence (exit 2); not_found,
-not_open, not_owner, stale_version, stale_token, schema_too_new, store
-(exit 1).
+not_open, not_owner, stale_version, stale_token, decision_not_found,
+not_answered, stale_answer, not_allowed, schema_too_new, store (exit 1).
 `,
 		Setup: func(fs *flag.FlagSet) cli.Runner {
 			given := cli.NonEmptyList(fs, "evidence", "Evidence `KEY=VALUE` of the handling, such as a link.", "KEY=VALUE")
 			item := cli.NonEmpty(fs, "follow-up", "The `ITEM` that carries the work on.", "an item")
 			none := cli.NonEmpty(fs, "no-follow-up", "Nothing carries the work on, because `REASON`.", "a reason")
+			executing := cli.NonEmpty(fs, "executing", "Mark `DECISION` executing in the same step; it becomes the follow-up.", "a decision")
+			seq := fs.Int("seq", 0, "With --executing: the answer_seq you read, `N`.")
 			k := checkFlags(fs)
 			return func(ctx context.Context, env *cli.Env, args []string) (int, error) {
 				if len(args) != 1 {
 					return 0, cli.UsageError("invalid_input", "ack takes one DELIVERY")
 				}
-				if *item != "" && *none != "" {
-					return 0, cli.UsageError("invalid_input", "give --follow-up or --no-follow-up, not both")
+				if *item != "" && *none != "" || *executing != "" && (*item != "" || *none != "") {
+					return 0, cli.UsageError("invalid_input", "give one of --follow-up, --no-follow-up and --executing")
+				}
+				if (*executing != "") != (*seq > 0) {
+					return 0, cli.UsageError("invalid_input", "--executing DECISION goes with --seq N, the answer_seq you read")
 				}
 				if *k.version < 0 {
 					return 0, cli.UsageError("invalid_input", "--version must be 1 or more")
@@ -271,7 +281,13 @@ not_open, not_owner, stale_version, stale_token, schema_too_new, store
 					evidence[k] = v
 				}
 				return withDB(ctx, env, func(db dbHandle) error {
-					d, err := ack(ctx, db, args[0], evidence, followUp{*item, *none}, k.check(), time.Now())
+					var d *delivery
+					var err error
+					if *executing != "" {
+						d, err = ackExecuting(ctx, db, args[0], evidence, *executing, *seq, k.check(), time.Now())
+					} else {
+						d, err = ack(ctx, db, args[0], evidence, followUp{*item, *none}, k.check(), time.Now())
+					}
 					if err != nil {
 						return err
 					}
@@ -437,6 +453,10 @@ func withDB(ctx context.Context, env *cli.Env, fn func(dbHandle) error) (int, er
 			case "not_allowed":
 				return 0, cli.Failure("not_allowed", "%s", de.msg)
 			}
+		}
+		var dec errDecision
+		if errors.As(err, &dec) {
+			return 0, decisionError(err)
 		}
 		return 0, dbError(err)
 	}
