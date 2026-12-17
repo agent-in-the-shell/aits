@@ -56,11 +56,18 @@ func (d digestOut) escalated(object, reason string) *escalationOut {
 // queued too long, resolved when claimed.
 func TestEscalation(t *testing.T) {
 	h := newHome(t)
-	routes := writeRoutes(t, `{"version":2,"kinds":{"job.failed":{}},"rules":[{"route":"lead-b"}]}`)
+	routes := writeRoutes(t, `{"version":2,"kinds":{"job.failed":{}},"rules":[
+		{"route":"lead-c","field":["kind"],"glob":["other"]},{"route":"lead-b"}]}`)
 	it := h.item("open", "--owner", "lead-a", "--key", "task:fix:x", "--title", "Fix X", "--by", "lead-a", "--due", "2s", "--remind", "1s").Item
 	dec := h.decision("open", "--owner", "lead-a", "--raised-by", "lead-a", "--question", "Ship?", "--why", "ready").Decision
+	h.put("job.failed", "--source-id", "run-0", "job=x")
 	h.put("job.failed", "--source-id", "run-1", "job=x")
+	h.put("job.failed", "--source-id", "run-9", "kind=other")
 	s := h.serve("--routes", routes, "--timer", "escalate=1s", "--timer", "queue=1s", "--timer", "untold=1s", "--timer", "repeat=1s")
+	eventually(t, "lead-b's deliveries", func() bool { return h.queue("").counts("lead-b")[0] == 2 })
+	if d := h.next("lead-b"); d.SourceID != "run-0" {
+		t.Fatalf("lead-b's first claim = %+v", d)
+	}
 
 	if r := h.wait("--route", "lead-a", "--where", "item="+it.ID, "--timeout", "5s"); r.Event == nil || r.Event.Kind != "item.reminder" {
 		t.Fatalf("reminder = %+v", r)
@@ -96,8 +103,9 @@ func TestEscalation(t *testing.T) {
 	if e := h.digest().escalated(dec.ID, "untold"); e == nil || e.Tiers[0] != "super-agent" || len(e.Tiers) != 2 {
 		t.Errorf("untold escalation = %+v", e)
 	}
-	// A delivery nobody claims: lead-b is told; claiming it resolves it.
-	if r := h.wait("--route", "lead-b", "--where", "reason=queued", "--timeout", "5s"); r.Event == nil {
+	// lead-b has a consumer once it claimed run-0; run-1, then left
+	// waiting, escalates; claiming it resolves it.
+	if r := h.wait("--route", "lead-b", "--where", "reason=queued", "--timeout", "5s"); r.Event == nil || r.Event.Payload["tier"] != "0" {
 		t.Fatalf("queued escalation = %+v", r)
 	}
 	d := h.next("lead-b")
@@ -105,6 +113,12 @@ func TestEscalation(t *testing.T) {
 		t.Fatalf("lead-b claimed %+v", d)
 	}
 	eventually(t, "the queued escalation to resolve", func() bool { return h.digest().escalated(d.Delivery, "queued") == nil })
+	// lead-c never claimed anything: its waiting delivery does not escalate.
+	for _, e := range h.digest().Escalations {
+		if e.Reason == "queued" && e.Tiers[0] == "lead-c" {
+			t.Errorf("a route with no consumer escalated: %+v", e)
+		}
+	}
 	s.stop(t)
 
 	wantError(t, "bad timer", h.run("serve", "--timer", "soon=1s", "--json"), 2, "invalid_input")
