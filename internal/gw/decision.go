@@ -372,10 +372,10 @@ func saveDecision(ctx context.Context, c *sql.Conn, d *Decision, by string, chan
 	if d.Answer != nil {
 		ans = jsonString(d.Answer)
 	}
-	_, err := c.ExecContext(ctx, `UPDATE decisions SET owner = ?, executor = ?, status = ?, answer = ?, answer_seq = ?,
+	_, err := c.ExecContext(ctx, `UPDATE decisions SET key = ?, owner = ?, executor = ?, status = ?, answer = ?, answer_seq = ?,
 		closed_reason = ?, executed_at = ?, result = ?, told_at = ?, expires_at = ?, extensions = ?, item = ?,
 		version = ?, updated_at = ? WHERE id = ?`,
-		d.Owner, d.Executor, d.Status, ans, d.AnswerSeq, d.ClosedReason, d.ExecutedAt, d.Result, d.ToldAt, d.ExpiresAt,
+		d.Key, d.Owner, d.Executor, d.Status, ans, d.AnswerSeq, d.ClosedReason, d.ExecutedAt, d.Result, d.ToldAt, d.ExpiresAt,
 		d.Extensions, d.Item, d.Version, d.UpdatedAt, d.ID)
 	if err != nil {
 		return err
@@ -722,6 +722,24 @@ func itemDecisions(ctx context.Context, c *sql.Conn, it *Item, from, into string
 		}
 		if d.Owner == from {
 			d.Owner = it.Owner
+			// The new owner may have an open decision with the same key
+			// (#196 R9): both stay open, this one keyed apart, and the new
+			// owner gets an item to sort them out.
+			var other string
+			err := c.QueryRowContext(ctx, `SELECT id FROM decisions WHERE owner = ? AND key = ? AND id != ?
+				AND status IN ('untold', 'told', 'answered', 'executing')`, d.Owner, d.Key, d.ID).Scan(&other)
+			if err == nil {
+				change["key"] = d.Key + "@" + d.ID
+				change["same_key_as"] = other
+				if _, _, err := openItemConn(ctx, c, openItemRequest{Owner: d.Owner, Key: "task:resolve:same-key:" + d.Key,
+					Title: fmt.Sprintf("Decisions %s and %s ask the same (%s): keep one, withdraw the other", other, d.ID, d.Key),
+					By:    gwOpener, Due: now.Add(24 * time.Hour)}, now); err != nil {
+					return err
+				}
+				d.Key = d.Key + "@" + d.ID
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
 		}
 		if d.Executor == from {
 			d.Executor = it.Owner
