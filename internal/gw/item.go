@@ -332,6 +332,9 @@ func closeItem(ctx context.Context, db *sql.DB, id, status, by, text string, ver
 		if err := endDispatches(ctx, c, it.ID, now); err != nil {
 			return err
 		}
+		if err := endLinks(ctx, c, it.ID, "item "+status, now); err != nil {
+			return err
+		}
 		return itemDecisions(ctx, c, it, "", "", now)
 	})
 	return it, err
@@ -479,6 +482,9 @@ func mergeConn(ctx context.Context, c *sql.Conn, it *Item, into, by, reason stri
 		return nil, err
 	}
 	if err := moveDispatches(ctx, c, it.ID, y.ID, now); err != nil {
+		return nil, err
+	}
+	if err := moveLinks(ctx, c, it.ID, y.ID); err != nil {
 		return nil, err
 	}
 	if by != y.Owner {
