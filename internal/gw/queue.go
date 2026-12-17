@@ -50,8 +50,12 @@ func queueDelivery(ctx context.Context, db *sql.DB, eventID, route, role string,
 	if role == roleFYI {
 		id, state = "f-"+eventID+"-"+route, "unread"
 	}
-	_, err = db.ExecContext(ctx, `INSERT INTO deliveries (id, event_id, route, role, state, urgent, requires, queued_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, id, eventID, route, role, state, urgent, string(req), ts(t))
+	hops := "[]"
+	if role == roleOwner {
+		hops = jsonString([]string{route})
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO deliveries (id, event_id, route, role, state, urgent, requires, queued_at, hops)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, id, eventID, route, role, state, urgent, string(req), ts(t), hops)
 	return err
 }
 
@@ -72,6 +76,11 @@ type delivery struct {
 	Version    int               `json:"version"`
 	Token      string            `json:"-"` // printed only to the claimer
 	FollowUp   map[string]string `json:"follow_up,omitempty"`
+	Failures   int               `json:"failures"`
+	Cooldown   string            `json:"cooldown_until,omitempty"`
+	Hops       []string          `json:"hops,omitempty"`
+	Handover   string            `json:"handover,omitempty"`
+	Anomaly    string            `json:"anomaly_item,omitempty"`
 	QueuedAt   string            `json:"queued_at"`
 	LeaseUntil string            `json:"lease_until,omitempty"`
 	Claims     int               `json:"claims"`
@@ -94,6 +103,7 @@ type eventView struct {
 }
 
 const deliveryColumns = `d.id, d.route, d.role, d.state, d.urgent, d.version, d.token, d.follow_up,
+	d.failures, d.cooldown_until, d.hops, d.handover, d.anomaly_item,
 	d.queued_at, d.lease_until, d.claims, d.released,
 	d.requires, d.acked_at, d.acked_how, e.id, e.kind, e.source_id, e.payload, e.put_at`
 
@@ -101,9 +111,10 @@ type scanner interface{ Scan(...any) error }
 
 func scanDelivery(row scanner, withEvent bool) (*delivery, error) {
 	var d delivery
-	var req, payload, follow string
+	var req, payload, follow, hops string
 	var e eventView
 	if err := row.Scan(&d.ID, &d.Route, &d.Role, &d.State, &d.Urgent, &d.Version, &d.Token, &follow,
+		&d.Failures, &d.Cooldown, &hops, &d.Handover, &d.Anomaly,
 		&d.QueuedAt, &d.LeaseUntil, &d.Claims, &d.Released,
 		&req, &d.AckedAt, &d.AckedHow, &e.ID, &e.Kind, &e.SourceID, &payload, &e.PutAt); err != nil {
 		return nil, err
@@ -116,6 +127,9 @@ func scanDelivery(row scanner, withEvent bool) (*delivery, error) {
 	}
 	if len(d.FollowUp) == 0 {
 		d.FollowUp = nil
+	}
+	if err := json.Unmarshal([]byte(hops), &d.Hops); err != nil {
+		return nil, fmt.Errorf("delivery %s: %w", d.ID, err)
 	}
 	d.SourceID, d.EventID = e.SourceID, e.ID
 	if withEvent {
@@ -156,28 +170,41 @@ func claim(ctx context.Context, db *sql.DB, route string, where map[string]strin
 	var d *delivery
 	err := immediate(ctx, db, func(c *sql.Conn) error {
 		cond, args := whereSQL(where)
-		row := c.QueryRowContext(ctx, `SELECT `+deliveryColumns+` FROM deliveries d JOIN events e ON e.id = d.event_id
-			WHERE d.route = ? AND (d.state IN ('queued', 'unread') OR d.state = 'claimed' AND d.lease_until < ?)`+cond+`
-			ORDER BY d.queued_at < ? DESC, CASE WHEN d.queued_at < ? THEN 0 ELSE d.urgent END DESC, d.queued_at, d.id LIMIT 1`,
-			append(append([]any{route, ts(now)}, args...), ts(now.Add(-overdue)), ts(now.Add(-overdue)))...)
-		var err error
-		if d, err = scanDelivery(row, true); errors.Is(err, sql.ErrNoRows) {
-			d = nil
-			return nil
-		} else if err != nil {
+		for {
+			row := c.QueryRowContext(ctx, `SELECT `+deliveryColumns+` FROM deliveries d JOIN events e ON e.id = d.event_id
+				WHERE d.route = ? AND (d.state IN ('queued', 'unread') OR d.state = 'claimed' AND d.lease_until < ?)
+				AND d.cooldown_until <= ?`+cond+`
+				ORDER BY d.queued_at < ? DESC, CASE WHEN d.queued_at < ? THEN 0 ELSE d.urgent END DESC, d.queued_at, d.id LIMIT 1`,
+				append(append([]any{route, ts(now), ts(now)}, args...), ts(now.Add(-overdue)), ts(now.Add(-overdue)))...)
+			var err error
+			if d, err = scanDelivery(row, true); errors.Is(err, sql.ErrNoRows) {
+				d = nil
+				return nil
+			} else if err != nil {
+				return err
+			}
+			if d.State == "claimed" {
+				// Its lease lapsed: a failure (#198). It may move to
+				// anomaly or to its handover, so look again.
+				if err := failConn(ctx, c, d, 0, "lease lapsed", now); err != nil {
+					return err
+				}
+				if d.State != "queued" {
+					continue
+				}
+			}
+			d.Version++
+			if d.Role == roleFYI {
+				d.State, d.AckedAt, d.AckedHow = "read", ts(now), "read"
+				_, err = c.ExecContext(ctx, `UPDATE deliveries SET state = 'read', acked_at = ?, acked_how = 'read', version = ?
+					WHERE id = ?`, d.AckedAt, d.Version, d.ID)
+				return err
+			}
+			d.State, d.LeaseUntil, d.Claims, d.Token = "claimed", ts(now.Add(lease)), d.Claims+1, newToken()
+			_, err = c.ExecContext(ctx, `UPDATE deliveries SET state = 'claimed', claimed_at = ?, lease_until = ?, claims = ?,
+				token = ?, version = ? WHERE id = ?`, ts(now), d.LeaseUntil, d.Claims, d.Token, d.Version, d.ID)
 			return err
 		}
-		d.Version++
-		if d.Role == roleFYI {
-			d.State, d.AckedAt, d.AckedHow = "read", ts(now), "read"
-			_, err = c.ExecContext(ctx, `UPDATE deliveries SET state = 'read', acked_at = ?, acked_how = 'read', version = ?
-				WHERE id = ?`, d.AckedAt, d.Version, d.ID)
-			return err
-		}
-		d.State, d.LeaseUntil, d.Claims, d.Token = "claimed", ts(now.Add(lease)), d.Claims+1, newToken()
-		_, err = c.ExecContext(ctx, `UPDATE deliveries SET state = 'claimed', claimed_at = ?, lease_until = ?, claims = ?,
-			token = ?, version = ? WHERE id = ?`, ts(now), d.LeaseUntil, d.Claims, d.Token, d.Version, d.ID)
-		return err
 	})
 	return d, err
 }
@@ -275,11 +302,14 @@ func ackConn(ctx context.Context, c *sql.Conn, id string, evidence map[string]st
 	d.Version++
 	_, err = c.ExecContext(ctx, `UPDATE deliveries SET state = 'acked', acked_at = ?, acked_how = 'ack', evidence = ?,
 		follow_up = ?, lease_until = '', token = '', version = ? WHERE id = ?`, d.AckedAt, string(ev), string(fu), d.Version, id)
-	return d, err
+	if err != nil {
+		return nil, err
+	}
+	return d, handoverOnAck(ctx, c, d, now)
 }
 
 // release puts claimed delivery id back in its queue, noting why.
-func release(ctx context.Context, db *sql.DB, id, reason string, k stepCheck, now time.Time) (*delivery, error) {
+func release(ctx context.Context, db *sql.DB, id, reason string, cooldown time.Duration, k stepCheck, now time.Time) (*delivery, error) {
 	var d *delivery
 	err := immediate(ctx, db, func(c *sql.Conn) error {
 		var err error
@@ -292,15 +322,11 @@ func release(ctx context.Context, db *sql.DB, id, reason string, k stepCheck, no
 		if err := k.verify(d, now); err != nil {
 			return err
 		}
-		note := ts(now)
+		d.Released = ts(now)
 		if reason != "" {
-			note += " " + reason
+			d.Released += " " + reason
 		}
-		d.State, d.LeaseUntil, d.Released = "queued", "", note
-		d.Version++
-		_, err = c.ExecContext(ctx, `UPDATE deliveries SET state = 'queued', lease_until = '', token = '', released = ?,
-			version = ? WHERE id = ?`, note, d.Version, id)
-		return err
+		return failConn(ctx, c, d, cooldown, "released", now)
 	})
 	return d, err
 }
@@ -312,6 +338,7 @@ type routeQueue struct {
 	Claimed        int    `json:"claimed"`
 	LeaseExpired   int    `json:"lease_expired"`
 	Unread         int    `json:"unread"`
+	Anomaly        int    `json:"anomaly"`
 	OldestQueuedAt string `json:"oldest_queued_at"`
 	OldestWaitS    int64  `json:"oldest_wait_s"`
 }
@@ -351,6 +378,9 @@ func readQueue(ctx context.Context, db *sql.DB, route string, where map[string]s
 		switch {
 		case d.State == "unread":
 			q.Unread++
+		case d.State == "anomaly":
+			q.Anomaly++
+			waiting = false
 		case waiting:
 			q.Queued++
 		case d.LeaseUntil < ts(now):

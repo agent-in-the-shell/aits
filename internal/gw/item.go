@@ -191,6 +191,16 @@ func openItem(ctx context.Context, db *sql.DB, r openItemRequest, now time.Time)
 		return nil, false, err
 	}
 	err = immediate(ctx, db, func(c *sql.Conn) error {
+		var err error
+		it, retrieved, err = openItemConn(ctx, c, r, now)
+		return err
+	})
+	return it, retrieved, err
+}
+
+// openItemConn is openItem inside c's transaction.
+func openItemConn(ctx context.Context, c *sql.Conn, r openItemRequest, now time.Time) (it *Item, retrieved bool, err error) {
+	err = func() error {
 		events := slices.Clone(r.Events)
 		var acked *delivery
 		if r.Ack != "" {
@@ -251,7 +261,7 @@ func openItem(ctx context.Context, db *sql.DB, r openItemRequest, now time.Time)
 			}
 		}
 		return nil
-	})
+	}()
 	return it, retrieved, err
 }
 
@@ -310,6 +320,9 @@ func closeItem(ctx context.Context, db *sql.DB, id, status, by, text string, ver
 		}
 		var err error
 		if it, err = itemStep(ctx, c, id, by, version, allowed, who); err != nil {
+			return err
+		}
+		if err := anomalyHolds(ctx, c, id); err != nil {
 			return err
 		}
 		it.Status, it.Result, it.ClosedAt, it.ClosedBy = status, text, ts(now), by
@@ -381,6 +394,9 @@ func transferItem(ctx context.Context, db *sql.DB, id, by, to, reason string, ve
 		if to == it.Owner {
 			return errItem{"invalid_input", fmt.Sprintf("item %s is already %s's", id, to)}
 		}
+		if err := anomalyHolds(ctx, c, id); err != nil {
+			return err
+		}
 		var into string
 		err = c.QueryRowContext(ctx, `SELECT id FROM items WHERE owner = ? AND key = ? AND status = 'open'`, to, it.Key).Scan(&into)
 		switch {
@@ -394,6 +410,9 @@ func transferItem(ctx context.Context, db *sql.DB, id, by, to, reason string, ve
 		from := it.Owner
 		it.Owner = to
 		if err := saveItem(ctx, c, it, by, map[string]any{"transferred": to, "from": from, "reason": reason}, now); err != nil {
+			return err
+		}
+		if err := moveRelated(ctx, c, it, from, now); err != nil {
 			return err
 		}
 		return putInternal(ctx, c, itemKind+"assigned", it.ID, it.Version, to, roleOwner, itemPayload(it), now)
@@ -411,6 +430,9 @@ func mergeItem(ctx context.Context, db *sql.DB, id, into, by, reason string, ver
 	err := immediate(ctx, db, func(c *sql.Conn) error {
 		var err error
 		if it, err = itemStep(ctx, c, id, by, version, ownedBy(by), "its owner"); err != nil {
+			return err
+		}
+		if err := anomalyHolds(ctx, c, id); err != nil {
 			return err
 		}
 		_, err = mergeConn(ctx, c, it, into, by, reason, now)
@@ -438,6 +460,11 @@ func mergeConn(ctx context.Context, c *sql.Conn, it *Item, into, by, reason stri
 	y.Related = addAll(y.Related, it.Related)
 	if err := saveItem(ctx, c, y, by, map[string]any{"merged_from": it.ID, "reason": reason}, now); err != nil {
 		return nil, err
+	}
+	if it.Owner != y.Owner {
+		if err := moveRelated(ctx, c, &Item{ID: y.ID, Owner: y.Owner, Related: it.Related}, it.Owner, now); err != nil {
+			return nil, err
+		}
 	}
 	if by != y.Owner {
 		if err := putInternal(ctx, c, itemKind+"assigned", y.ID, y.Version, y.Owner, roleOwner, itemPayload(y), now); err != nil {
