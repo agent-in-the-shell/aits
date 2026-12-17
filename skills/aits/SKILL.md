@@ -670,6 +670,16 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   `dispatch_hint=ID`, used only while the item is open.
   `aits-gw dispatch sent DSP --by OWNER` (status `sent`) confirms the
   worker took it.
+- To have a source item's events reach you without a dispatch hint (or
+  over a wrong one), link it to your open item:
+  `aits-gw link add --item ITEM --source github:org/repo#200 --by OWNER`
+  (status `linked`, the link `active` until it is `ended`;
+  `already_linked` if another item has it). Events whose
+  payload has `source_item` equal to the source go to the item's owner,
+  the routes file's route an fyi copy. The link ends when the item closes;
+  `aits-gw link remove --source ID --by OWNER` (status `removed`) ends it
+  earlier; `aits-gw link list [--item ITEM] [--source ID] [--active]`.
+  Events recorded before the link keep their routing.
 - After a restart, a step still `preparing` is checked with
   `aits-gw dispatch verify DSP --by OWNER --seen-until TIME
   --worker-alive|--worker-gone`

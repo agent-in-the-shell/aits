@@ -25,6 +25,7 @@ Commands:
   decision  Keep decisions that wait for the user.
   item      Keep task items that outlive agents, and send their results to whoever waits.
   dispatch  Record each step a worker is told to do, so a restart neither repeats nor drops it.
+  link      Tie a task item to a source item we created, so its events reach the item's owner.
   help      Show help for aits-gw or one of its commands.
 
 Run 'aits-gw COMMAND --help' for details.
@@ -1590,6 +1591,115 @@ list prints the dispatches of --item (every one without it), newest first;
 --active keeps the preparing and sent ones.
 
 Output (--json): {"status":"ok","dispatches":[DISPATCH...]}.
+
+Exit codes:
+  0  Listed.
+  1  The database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
+```
+
+## aits-gw link
+
+```text
+Usage: aits-gw link COMMAND
+
+Tie a task item to a source item we created, so its events reach the item's owner.
+
+Commands:
+  add     Link an open task item to a source item.
+  remove  End the active link of a source item.
+  list    List item links.
+
+Run 'aits-gw link COMMAND --help' for details.
+
+Errors: unknown_command, unknown_flag (exit 2).
+```
+
+## aits-gw link add
+
+```text
+Usage: aits-gw link add [flags]
+
+Link an open task item to a source item.
+
+Flags:
+  --by ROUTE   The item's owner ROUTE; required.
+  --item ITEM  The open task ITEM; required.
+  --json       Print the result, or the error, as JSON on stdout.
+  --source ID  The source item ID, as events name it in source_item; required.
+
+A link ties an open task item to a source item we created, such as the PR a
+worker opened (#206): events whose payload names that source item in
+"source_item" (as the producer names it, e.g. github:org/repo#200) go to
+the item's owner before the routes file's rules, and the route the rules
+give gets an fyi copy. A link wins over a dispatch id hint read off the
+same source item. A source item has at most one active link; a link ends
+when its item closes and moves with it when it is merged. Events recorded
+before the link was made keep their routing.
+
+LINK (--json): {"id":"lnk-YYYYMMDD-…","item":ITEM,"source":…,
+  "status":"active|ended","created_by":R,"created_at":T,"ended_at":T,
+  "ended_why":…}
+
+add links open --item to --source, by the item's owner (--by).
+
+Output (--json): {"status":"linked","link":LINK}.
+
+Exit codes:
+  0  Linked.
+  1  No such item, closed, not --by's, already linked, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); item_not_found, not_open,
+not_allowed, already_linked, schema_too_new, store (exit 1).
+```
+
+## aits-gw link remove
+
+```text
+Usage: aits-gw link remove [flags]
+
+End the active link of a source item.
+
+Flags:
+  --by ROUTE     The item's owner ROUTE; required.
+  --json         Print the result, or the error, as JSON on stdout.
+  --reason TEXT  Why, as TEXT.
+  --source ID    The source item ID; required.
+
+remove ends the active link of --source, by its item's owner (--by),
+noting --reason. Its later events go by the routes file again.
+
+Output (--json): {"status":"removed","link":LINK}.
+
+Exit codes:
+  0  Removed.
+  1  No active link, not --by's, or the database failed.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); link_not_found, not_allowed,
+schema_too_new, store (exit 1).
+```
+
+## aits-gw link list
+
+```text
+Usage: aits-gw link list [flags]
+
+List item links.
+
+Flags:
+  --active     Only active links.
+  --item ITEM  Only links of ITEM.
+  --json       Print the result, or the error, as JSON on stdout.
+  --source ID  Only links of source item ID.
+
+list prints the links of --item and --source (any without them), newest
+first; --active keeps the active ones.
+
+Output (--json): {"status":"ok","links":[LINK...]}.
 
 Exit codes:
   0  Listed.
