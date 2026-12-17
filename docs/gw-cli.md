@@ -17,6 +17,7 @@ Commands:
   serve     Record spooled events in the database until stopped.
   status    Show whether serve is running and what is spooled and recorded.
   digest    Show what the daily summary needs: untold decisions, results to relay, overdue items, anomalies, escalations.
+  health    Check once whether gw, its producers and the super-agent are working; fail if not.
   wait      Claim the oldest queued delivery of a route, waiting until there is one.
   ack       Mark a delivery handled.
   release   Put a claimed delivery back in its queue.
@@ -456,6 +457,53 @@ Exit codes:
   2  Usage error or invalid input.
 
 Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
+```
+
+## aits-gw health
+
+```text
+Usage: aits-gw health [flags]
+
+Check once whether gw, its producers and the super-agent are working; fail if not.
+
+Flags:
+  --clock DURATION          serve may go DURATION without a tick. (default 5m0s)
+  --json                    Print the result, or the error, as JSON on stdout.
+  --producer NAME=DURATION  Watch producer NAME=DURATION: its heartbeat interval allowed. Repeatable.
+  --spool DURATION          Spooled events may wait DURATION. (default 5m0s)
+  --super-agent DURATION    The super-agent's oldest queued delivery may wait DURATION. (default 6h0m0s)
+
+health is the last line of notice (#196 R13). It checks once, and fails
+with unhealthy, one line per incident, when:
+  serve_down             serve is not running
+  spool_stalled          spooled events wait longer than --spool (default 5m)
+  clock_stalled          serve has not ticked for --clock (default 5m)
+  producer_silent:NAME   producer NAME sent no producer.heartbeat event within
+                         its --producer NAME=DURATION
+  producer_behind:NAME   its last heartbeat says an event has waited longer
+                         than that for gw's confirmation
+  super_agent_idle       the super-agent's oldest queued delivery waited longer
+                         than --super-agent (default 6h)
+  escalated:OBJECT:WHY   an escalation reached the health tier: nobody acted
+aits-gw runs nothing, so health notifies nobody itself. Run it from the OS
+scheduler under aits job, whose alerts are deduplicated, repeated with
+backoff and followed by a recovery notice, for example every 5 minutes:
+  aits job run gw-health --on-alert NOTIFIER -- aits-gw health
+A producer reports its scans with
+  aits-gw event put producer.heartbeat --source-id NAME-TIME producer=NAME
+    oldest_unconfirmed_s=N
+which gw records and never routes.
+
+Output (--json): {"status":"ok","incidents":[]} when healthy. Unhealthy:
+{"error":{"code":"unhealthy","message":"KEY: MESSAGE; ..."}}, exit 1.
+
+Exit codes:
+  0  Healthy.
+  1  Unhealthy, or gw.db could not be read.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); unhealthy, schema_too_new,
+store (exit 1).
 ```
 
 ## aits-gw wait

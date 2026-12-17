@@ -21,7 +21,7 @@ const superAgent = "super-agent"
 
 // internalPrefixes are the kinds gw puts itself; a routes file never routes
 // or declares them.
-var internalPrefixes = []string{decisionKind, itemKind, escalationKind}
+var internalPrefixes = []string{decisionKind, itemKind, escalationKind, "producer."}
 
 func internalKind(kind string) bool {
 	for _, p := range internalPrefixes {
