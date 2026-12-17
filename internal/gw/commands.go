@@ -153,7 +153,8 @@ Each poll also turns time into internal events (#202): an item whose
 while a reason holds it escalates: an item past its due time ("overdue"),
 a decision untold for --timer untold (default 26h) ("untold"), an answered
 or executing decision past its expiry ("not_closed"), an owner delivery
-queued for --timer queue (default 4h) ("queued"). An escalation tells its
+queued for --timer queue (default 4h) on a route that claimed a delivery
+in the last 7 days, so has a consumer ("queued"). An escalation tells its
 tiers in turn, one per --timer escalate (default 1h): the owner, the
 super-agent, then the health monitor, as escalation.raised deliveries (the
 health tier is read by "aits-gw digest"); something of the super-agent's,

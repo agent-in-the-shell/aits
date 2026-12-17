@@ -33,6 +33,10 @@ const healthTier = "health"
 // maxRepeats bounds how often the health tier is repeated.
 const maxRepeats = 3
 
+// consumerWindow is how recently a route must have claimed a delivery for
+// its queued deliveries to escalate.
+const consumerWindow = 7 * 24 * time.Hour
+
 // timers are serve's escalation periods, set with --timer KEY=DURATION.
 type timers struct {
 	Escalate time.Duration // how long each tier has before the next
@@ -126,9 +130,14 @@ func conditions(ctx context.Context, db *sql.DB, t timers, now time.Time) ([]con
 		}); err != nil {
 		return nil, err
 	}
+	// Only routes with a consumer: one that claimed a delivery within
+	// consumerWindow. A route nobody waits on yet (a consumer still in
+	// shadow) has nobody to tell; the health check's super_agent_idle
+	// covers the super-agent.
 	if err := add(`SELECT d.id, d.version, d.route, e.kind FROM deliveries d JOIN events e ON e.id = d.event_id
 		WHERE d.role = 'owner' AND d.state = 'queued' AND d.queued_at <= ? AND d.cooldown_until <= ?
-		AND e.kind NOT LIKE 'escalation.%'`, []any{ts(now.Add(-t.Queue)), ts(now)},
+		AND e.kind NOT LIKE 'escalation.%'
+		AND d.route IN (SELECT route FROM deliveries WHERE claimed_at >= ?)`, []any{ts(now.Add(-t.Queue)), ts(now), ts(now.Add(-consumerWindow))},
 		func(o string, v int, route, kind string) condition {
 			return condition{o, "queued", v, tiersFor(route, internalKind(kind))}
 		}); err != nil {
