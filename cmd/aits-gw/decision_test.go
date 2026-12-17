@@ -37,6 +37,12 @@ type decisionOut struct {
 	ClosedReason string            `json:"closed_reason"`
 	ExecutedAt   string            `json:"executed_at"`
 	Result       string            `json:"result"`
+	Version      int               `json:"version"`
+	AnswerSeq    int               `json:"answer_seq"`
+	ToldAt       string            `json:"told_at"`
+	Item         string            `json:"item"`
+	Extensions   int               `json:"extensions"`
+	Urgent       bool              `json:"urgent"`
 	History      []json.RawMessage `json:"history"`
 }
 
@@ -60,13 +66,15 @@ var openArgs = []string{"open", "--owner", "invest-lead", "--key", "invest-lead#
 	"--question", "Move the live book to the new broker?", "--option", "a=Move now", "--option", "b=Wait a month",
 	"--recommend", "b", "--why", "Fills are still being checked", "--link", "report=https://example.com/r", "--due", "1h"}
 
-// TestDecisions runs #188: open, update by key, answer (queued to the
-// executor and delivered by wait), executed, withdraw, show and list.
+// TestDecisions runs #188 and #200: open (untold, the super-agent told to
+// tell the user), update by key, told, answer (queued to the executor and
+// delivered by wait), executing with the answer read, executed, withdraw,
+// show and list.
 func TestDecisions(t *testing.T) {
 	h := newHome(t)
 	r := h.decision(openArgs...)
 	d := r.Decision
-	if r.Status != "opened" || !strings.HasPrefix(d.ID, "dec-") || d.Status != "open" || d.Executor != "invest-lead" ||
+	if r.Status != "opened" || !strings.HasPrefix(d.ID, "dec-") || d.Status != "untold" || d.Executor != "invest-lead" ||
 		len(d.Options) != 2 || d.Recommendation.Option != "b" || len(d.Links) != 1 || d.DueAt == "" || d.ExpiresAt != "" {
 		t.Fatalf("open = %+v", r)
 	}
@@ -88,32 +96,72 @@ func TestDecisions(t *testing.T) {
 		t.Errorf("open without --key: %+v then %+v", q1, q2)
 	}
 
+	// The super-agent is told to tell the user, and does.
+	tell := h.wait("--route", "super-agent", "--where", "decision="+d.ID, "--timeout", "2s")
+	if tell.Event == nil || tell.Event.Kind != "decision.to_tell" || tell.Event.Payload["decision"] != d.ID || tell.Urgent {
+		t.Fatalf("super-agent got %+v", tell)
+	}
+	wantError(t, "told by a lead", h.run("decision", "told", d.ID, "--by", "invest-lead", "--json"), 1, "not_allowed")
+	if told := h.decision("told", d.ID, "--by", "super-agent"); told.Decision.Status != "told" || told.Decision.ToldAt == "" {
+		t.Errorf("told = %+v", told)
+	}
+
 	wantError(t, "answer a bad option", h.run("decision", "answer", d.ID, "--option", "z", "--json"), 2, "invalid_input")
 	wantError(t, "answer nothing", h.run("decision", "answer", d.ID, "--json"), 2, "invalid_input")
-	wantError(t, "executed before the answer", h.run("decision", "executed", d.ID, "--by", "invest-lead", "--json"), 1, "not_answered")
+	wantError(t, "executing before the answer", h.run("decision", "executing", d.ID, "--by", "invest-lead", "--seq", "1", "--json"), 1, "not_answered")
 	a := h.decision("answer", d.ID, "--option", "a", "--text", "go ahead", "--via", "chat")
-	if a.Status != "answered" || a.Decision.Status != "answered" || a.Decision.Answer == nil ||
+	if a.Status != "answered" || a.Decision.Status != "answered" || a.Decision.Answer == nil || a.Decision.AnswerSeq != 1 ||
 		a.Decision.Answer.Option != "a" || a.Decision.Answer.By != "user" || a.Decision.Answer.Via != "chat" {
 		t.Errorf("answer = %+v", a)
 	}
-	wantError(t, "answer again", h.run("decision", "answer", d.ID, "--option", "b", "--json"), 1, "not_open")
-	wantError(t, "withdraw answered", h.run("decision", "withdraw", d.ID, "--by", "x", "--reason", "y", "--json"), 1, "not_open")
+	// The user changes their mind before the owner acts on it.
+	a2 := h.decision("answer", d.ID, "--option", "b", "--via", "chat")
+	if a2.Decision.AnswerSeq != 2 || a2.Decision.Answer.Option != "b" || a2.Decision.Status != "answered" {
+		t.Errorf("second answer = %+v", a2)
+	}
 
-	// The answer reaches the executor through its queue.
-	w := h.wait("--route", "invest-lead", "--timeout", "2s")
-	if w.Status != "delivered" || w.SourceID != d.ID || w.Event == nil || w.Event.Kind != "decision.answered" ||
-		!strings.Contains(w.Event.Payload["answer"], `"option":"a"`) || w.Event.Payload["question"] == "" {
-		t.Fatalf("wait = %+v", w)
+	// Both answers reach the executor through its queue; acting on the
+	// first is refused as stale.
+	w := h.next("invest-lead")
+	if w.SourceID != d.ID+"@4>invest-lead" || w.Event.Kind != "decision.answered" ||
+		!strings.Contains(w.Event.Payload["answer"], `"option":"a"`) || w.Event.Payload["answer_seq"] != "1" {
+		t.Fatalf("first answer delivery = %+v", w)
 	}
-	out := h.run("ack", w.Delivery, "--json")
-	if out.code != 0 {
-		t.Errorf("ack: %q", out.stdout)
+	wantError(t, "act on the first answer", h.run("ack", w.Delivery, "--token", w.Token, "--executing", d.ID, "--seq", "1", "--json"), 1, "stale_answer")
+	if out := h.run("ack", w.Delivery, "--token", w.Token, "--no-follow-up", "superseded by answer 2", "--json"); out.code != 0 {
+		t.Errorf("ack the stale answer: %q", out.stderr)
 	}
+	w2 := h.next("invest-lead")
+	if w2.Event.Payload["answer_seq"] != "2" {
+		t.Fatalf("second answer delivery = %+v", w2)
+	}
+	out := h.run("ack", w2.Delivery, "--token", w2.Token, "--executing", d.ID, "--seq", "2", "--json")
+	var acked deliveryOut
+	decode(t, out.stdout, &acked)
+	if out.code != 0 || acked.FollowUp["item"] != d.ID {
+		t.Fatalf("ack --executing = %+v (%q)", acked, out.stderr)
+	}
+	// An answer while executing is recorded and sent on; the owner decides.
+	if re := h.decision("answer", d.ID, "--text", "actually wait"); re.Decision.Status != "executing" || re.Decision.AnswerSeq != 3 {
+		t.Errorf("answer while executing = %+v", re)
+	}
+	h.next("invest-lead")
+	wantError(t, "withdraw executing", h.run("decision", "withdraw", d.ID, "--by", "x", "--reason", "y", "--json"), 1, "not_open")
 	e := h.decision("executed", d.ID, "--by", "invest-lead", "--result", "https://example.com/pr/1")
-	if e.Status != "executed" || e.Decision.ExecutedAt == "" || e.Decision.Result != "https://example.com/pr/1" {
+	if e.Status != "executed" || e.Decision.Status != "executed" || e.Decision.ExecutedAt == "" || e.Decision.Result != "https://example.com/pr/1" {
 		t.Errorf("executed = %+v", e)
 	}
-	wantError(t, "executed twice", h.run("decision", "executed", d.ID, "--by", "invest-lead", "--json"), 1, "not_answered")
+	wantError(t, "executed twice", h.run("decision", "executed", d.ID, "--by", "invest-lead", "--json"), 1, "not_executing")
+	// The super-agent told the user, so it hears how it ended.
+	if res := h.wait("--route", "super-agent", "--where", "decision="+d.ID, "--timeout", "2s"); res.Event.Kind != "decision.result" || res.Role != "fyi" || res.Event.Payload["status"] != "executed" {
+		t.Errorf("super-agent result = %+v", res)
+	}
+	// A late answer is refused but recorded, and the super-agent is told.
+	wantError(t, "late answer", h.run("decision", "answer", d.ID, "--text", "no", "--json"), 1, "not_open")
+	if late := h.wait("--route", "super-agent", "--where", "decision="+d.ID, "--timeout", "2s"); late.Event.Kind != "decision.late_answer" || late.Role != "owner" ||
+		!strings.Contains(late.Event.Payload["answer"], `"text":"no"`) {
+		t.Errorf("late answer delivery = %+v", late)
+	}
 
 	wd := h.decision("withdraw", q1.Decision.ID, "--by", "game-lead", "--reason", "shipped anyway")
 	if wd.Status != "withdrawn" || wd.Decision.ClosedReason != "shipped anyway" {
@@ -126,8 +174,9 @@ func TestDecisions(t *testing.T) {
 	}
 
 	show := h.decision("show", d.ID)
-	if len(show.Decision.History) != 4 { // opened, updated, answered, executed
-		t.Errorf("history has %d entries, want 4: %s", len(show.Decision.History), show.Decision.History)
+	// opened, updated, told, three answers, executing, executed, late answer
+	if len(show.Decision.History) != 9 {
+		t.Errorf("history has %d entries, want 9: %s", len(show.Decision.History), show.Decision.History)
 	}
 	if l := h.decision("list"); len(l.Decisions) != 1 || l.Decisions[0].ID != s.Decision.ID {
 		t.Errorf("list = %+v, want only the open one", l.Decisions)
@@ -149,20 +198,53 @@ func TestDecisions(t *testing.T) {
 	}
 }
 
-// TestDecisionExpires checks that serve marks an open decision past
-// --expires expired and queues decision.expired to its executor.
+// TestDecisionExpires runs #200's expiry: an untold decision never expires;
+// once told it expires, with at least an hour from the telling, and its
+// result reaches the executor and, as fyi, the super-agent.
 func TestDecisionExpires(t *testing.T) {
 	h := newHome(t)
 	s := h.serve()
 	d := h.decision("open", "--owner", "content-lead", "--executor", "post-worker", "--raised-by", "content-lead",
-		"--question", "Post today?", "--why", "Slot is free", "--expires", "300ms").Decision
-	eventually(t, "the decision to expire", func() bool { return h.decision("show", d.ID).Decision.Status == "expired" })
-	w := h.wait("--route", "post-worker", "--timeout", "2s")
-	if w.Event == nil || w.Event.Kind != "decision.expired" || w.SourceID != d.ID {
-		t.Errorf("wait = %+v, want decision.expired", w)
+		"--question", "Post today?", "--why", "Slot is free", "--expires", "300ms", "--urgent").Decision
+	if tell := h.next("super-agent"); !tell.Urgent || tell.Event.Kind != "decision.to_tell" {
+		t.Errorf("urgent to_tell = %+v", tell)
 	}
-	wantError(t, "answer expired", h.run("decision", "answer", d.ID, "--text", "yes", "--json"), 1, "not_open")
+	time.Sleep(time.Second)
+	if st := h.decision("show", d.ID).Decision.Status; st != "untold" {
+		t.Fatalf("an untold decision past its expiry is %s", st)
+	}
+	told := h.decision("told", d.ID, "--by", "super-agent").Decision
+	if told.ExpiresAt <= time.Now().Add(50*time.Minute).UTC().Format("2006-01-02T15:04:05") {
+		t.Errorf("told did not give an hour: expires %s", told.ExpiresAt)
+	}
+	h.decision("extend", d.ID, "--by", "content-lead", "--expires", "200ms", "--reason", "decide today")
+	eventually(t, "the decision to expire", func() bool { return h.decision("show", d.ID).Decision.Status == "expired" })
+	for _, route := range []string{"post-worker", "content-lead"} {
+		if w := h.next(route); w.Event.Kind != "decision.result" || w.Event.Payload["status"] != "expired" {
+			t.Errorf("%s got %+v", route, w)
+		}
+	}
+	if w := h.next("super-agent"); w.Role != "fyi" || w.Event.Payload["status"] != "expired" {
+		t.Errorf("super-agent got %+v", w)
+	}
 	s.stop(t)
+}
+
+// TestDecisionItem runs #200's tie to items: a decision of an item is
+// withdrawn when the item closes, and moves with it when it is transferred.
+func TestDecisionItem(t *testing.T) {
+	h := newHome(t)
+	it := h.item("open", "--owner", "lead-a", "--key", "task:ship:x", "--title", "Ship X", "--by", "lead-a", "--due", "24h").Item
+	d1 := h.decision("open", "--owner", "lead-a", "--raised-by", "lead-a", "--question", "Merge PR 1?", "--why", "green", "--item", it.ID).Decision
+	h.item("transfer", it.ID, "--by", "lead-a", "--to", "lead-b", "--reason", "lead-b owns X", "--version", "1")
+	if m := h.decision("show", d1.ID).Decision; m.Owner != "lead-b" || m.Executor != "lead-b" || m.Item != it.ID {
+		t.Errorf("decision after the transfer = %+v", m)
+	}
+	h.item("done", it.ID, "--by", "lead-b", "--result", "shipped", "--version", "2")
+	if w := h.decision("show", d1.ID).Decision; w.Status != "withdrawn" || !strings.Contains(w.ClosedReason, it.ID) {
+		t.Errorf("decision after the item closed = %+v", w)
+	}
+	wantError(t, "unknown item", h.run("decision", "open", "--owner", "a", "--raised-by", "a", "--question", "Q?", "--why", "w", "--item", "item-none", "--json"), 2, "invalid_input")
 }
 
 func TestDecisionInvalid(t *testing.T) {
@@ -188,5 +270,8 @@ func TestDecisionInvalid(t *testing.T) {
 	wantError(t, "supersedes open", h.run("decision", "open", "--owner", "a", "--key", "k2", "--raised-by", "b", "--question", "Q2?", "--why", "w", "--supersedes", open.ID, "--json"), 2, "invalid_input")
 	wantError(t, "show unknown", h.run("decision", "show", "dec-nope", "--json"), 1, "decision_not_found")
 	wantError(t, "list bad status", h.run("decision", "list", "--status", "closed", "--json"), 2, "invalid_input")
+	wantError(t, "executing without seq", h.run("decision", "executing", open.ID, "--by", "a", "--json"), 2, "invalid_input")
+	wantError(t, "ack executing without seq", h.run("ack", "d-x", "--executing", open.ID, "--json"), 2, "invalid_input")
+	wantError(t, "decline before an answer", h.run("decision", "decline", open.ID, "--by", "a", "--reason", "no", "--json"), 1, "not_answered")
 	wantError(t, "withdraw no reason", h.run("decision", "withdraw", open.ID, "--by", "b", "--json"), 2, "invalid_input")
 }

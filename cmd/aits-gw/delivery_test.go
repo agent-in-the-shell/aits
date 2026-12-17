@@ -170,6 +170,9 @@ var schema7 = []string{
 		('d-e1', 'e1', 'sessions', 'queued', '2026-12-16T00:00:00.000000000Z')`,
 	`INSERT INTO deliveries (id, event_id, route, state, queued_at, acked_at, acked_how) VALUES
 		('d-e2', 'e2', 'sessions', 'acked', '2026-12-16T00:00:01.000000000Z', '2026-12-16T00:00:02.000000000Z', 'ack')`,
+	`INSERT INTO decisions (id, key, owner, raised_by, question, options, recommendation, links, executor, status,
+		created_at, updated_at) VALUES ('dec-1', 'k', 'lead-a', 'lead-a', 'Q?', '[]', '{"option":"","why":"w"}', '[]',
+		'lead-a', 'open', '2026-12-06T00:00:00.000000000Z', '2026-12-06T00:00:00.000000000Z')`,
 	`PRAGMA user_version = 7`,
 }
 
@@ -196,7 +199,7 @@ func TestMigrateDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if st := h.status(); st.SchemaVersion != 20 {
+	if st := h.status(); st.SchemaVersion != 26 {
 		t.Fatalf("schema after migration = %d", st.SchemaVersion)
 	}
 	var role, follow string
@@ -205,6 +208,10 @@ func TestMigrateDeliveries(t *testing.T) {
 	}
 	if role != "owner" || follow != `{"none":"migrated"}` {
 		t.Errorf("migrated acked delivery: role %q, follow_up %q", role, follow)
+	}
+	var dec string
+	if err := h.db().QueryRow(`SELECT status FROM decisions WHERE id = 'dec-1'`).Scan(&dec); err != nil || dec != "told" {
+		t.Errorf("migrated open decision is %q (%v), want told", dec, err)
 	}
 	d := h.wait("--route", "sessions", "--timeout", "2s")
 	if d.Delivery != "d-e1" || d.Role != "owner" || d.Token == "" || d.Version != 2 {

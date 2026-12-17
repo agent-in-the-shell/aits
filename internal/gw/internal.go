@@ -37,6 +37,11 @@ func internalKind(kind string) bool {
 // route, and queues it as role, inside c's transaction. A second put of the
 // same kind, object, version and route changes nothing.
 func putInternal(ctx context.Context, c *sql.Conn, kind, object string, version int, route, role string, payload map[string]string, now time.Time) error {
+	return putInternalUrgent(ctx, c, kind, object, version, route, role, payload, false, now)
+}
+
+// putInternalUrgent is putInternal with the delivery marked urgent.
+func putInternalUrgent(ctx context.Context, c *sql.Conn, kind, object string, version int, route, role string, payload map[string]string, urgent bool, now time.Time) error {
 	source := object + "@" + strconv.Itoa(version) + ">" + route
 	id := newID(now)
 	raw, _ := json.Marshal(payload) // cannot fail: strings only
@@ -57,7 +62,7 @@ func putInternal(ctx context.Context, c *sql.Conn, kind, object string, version 
 	if role == roleOwner {
 		hops = jsonString([]string{route})
 	}
-	_, err = c.ExecContext(ctx, `INSERT INTO deliveries (id, event_id, route, role, state, queued_at, hops)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, did, id, route, role, state, ts(now), hops)
+	_, err = c.ExecContext(ctx, `INSERT INTO deliveries (id, event_id, route, role, state, queued_at, hops, urgent)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, did, id, route, role, state, ts(now), hops, urgent && role == roleOwner)
 	return err
 }

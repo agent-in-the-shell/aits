@@ -198,6 +198,53 @@ var migrations = []string{
 	`DROP TABLE deliveries`,
 	`ALTER TABLE deliveries_v3 RENAME TO deliveries`,
 	`CREATE INDEX deliveries_route_state ON deliveries (route, state, queued_at)`,
+	// 21–26: decisions as asks (#200): untold until the super-agent told
+	// the user, then told, answered (answer_seq counts the answers),
+	// executing, and closed as executed, declined, withdrawn or expired.
+	// item is the task item a decision belongs to; to_relay flags a closed
+	// one whose result the super-agent still has to tell the user. Open
+	// decisions become told (they were listed for the user already),
+	// answered ones executed if they were.
+	`CREATE TABLE decisions_v2 (
+		id             TEXT PRIMARY KEY,
+		key            TEXT NOT NULL,
+		owner          TEXT NOT NULL,
+		raised_by      TEXT NOT NULL,
+		question       TEXT NOT NULL,
+		options        TEXT NOT NULL,
+		recommendation TEXT NOT NULL,
+		links          TEXT NOT NULL,
+		executor       TEXT NOT NULL,
+		supersedes     TEXT NOT NULL DEFAULT '',
+		status         TEXT NOT NULL CHECK (status IN ('untold', 'told', 'answered', 'executing',
+			'executed', 'declined', 'withdrawn', 'expired')),
+		created_at     TEXT NOT NULL,
+		updated_at     TEXT NOT NULL,
+		due_at         TEXT NOT NULL DEFAULT '',
+		expires_at     TEXT NOT NULL DEFAULT '',
+		answer         TEXT NOT NULL DEFAULT '{}',
+		closed_reason  TEXT NOT NULL DEFAULT '',
+		executed_at    TEXT NOT NULL DEFAULT '',
+		result         TEXT NOT NULL DEFAULT '',
+		version        INTEGER NOT NULL DEFAULT 1,
+		answer_seq     INTEGER NOT NULL DEFAULT 0,
+		told_at        TEXT NOT NULL DEFAULT '',
+		item           TEXT NOT NULL DEFAULT '',
+		extensions     INTEGER NOT NULL DEFAULT 0,
+		urgent         INTEGER NOT NULL DEFAULT 0
+	) STRICT`,
+	`INSERT INTO decisions_v2 (id, key, owner, raised_by, question, options, recommendation, links, executor,
+		supersedes, status, created_at, updated_at, due_at, expires_at, answer, closed_reason, executed_at, result,
+		answer_seq, told_at)
+		SELECT id, key, owner, raised_by, question, options, recommendation, links, executor, supersedes,
+		CASE WHEN status = 'open' THEN 'told' WHEN status = 'answered' AND executed_at != '' THEN 'executed' ELSE status END,
+		created_at, updated_at, due_at, expires_at, answer, closed_reason, executed_at, result,
+		CASE WHEN answer != '{}' THEN 1 ELSE 0 END, created_at FROM decisions`,
+	`DROP INDEX decisions_open_key`,
+	`DROP TABLE decisions`,
+	`ALTER TABLE decisions_v2 RENAME TO decisions`,
+	`CREATE UNIQUE INDEX decisions_open_key ON decisions (owner, key)
+		WHERE status IN ('untold', 'told', 'answered', 'executing')`,
 }
 
 // openDB opens dir/gw.db, creating it 0600 (P7), and migrates it to the
