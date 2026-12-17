@@ -127,6 +127,37 @@ var migrations = []string{
 	`DROP TABLE deliveries`,
 	`ALTER TABLE deliveries_v2 RENAME TO deliveries`,
 	`CREATE INDEX deliveries_route_state ON deliveries (route, state, queued_at)`,
+	// 13–15: task items (#199): work that outlives agents, with its owner
+	// route, opener, followers (JSON array of routes), due time, related
+	// event ids (JSON array) and result; one open item per (owner, key).
+	`CREATE TABLE items (
+		id          TEXT PRIMARY KEY,
+		key         TEXT NOT NULL,
+		title       TEXT NOT NULL,
+		owner       TEXT NOT NULL,
+		opener      TEXT NOT NULL,
+		followers   TEXT NOT NULL DEFAULT '[]',
+		status      TEXT NOT NULL CHECK (status IN ('open', 'done', 'rejected', 'failed', 'withdrawn', 'merged')),
+		version     INTEGER NOT NULL DEFAULT 1,
+		due_at      TEXT NOT NULL,
+		remind_at   TEXT NOT NULL DEFAULT '',
+		extensions  INTEGER NOT NULL DEFAULT 0,
+		related     TEXT NOT NULL DEFAULT '[]',
+		result      TEXT NOT NULL DEFAULT '',
+		merged_into TEXT NOT NULL DEFAULT '',
+		to_relay    INTEGER NOT NULL DEFAULT 0,
+		created_at  TEXT NOT NULL,
+		updated_at  TEXT NOT NULL,
+		closed_at   TEXT NOT NULL DEFAULT '',
+		closed_by   TEXT NOT NULL DEFAULT ''
+	) STRICT`,
+	`CREATE UNIQUE INDEX items_open_key ON items (owner, key) WHERE status = 'open'`,
+	`CREATE TABLE item_history (
+		item_id TEXT NOT NULL REFERENCES items (id),
+		at      TEXT NOT NULL,
+		by      TEXT NOT NULL,
+		change  TEXT NOT NULL
+	) STRICT`,
 }
 
 // openDB opens dir/gw.db, creating it 0600 (P7), and migrates it to the

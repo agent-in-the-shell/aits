@@ -196,7 +196,7 @@ func TestMigrateDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if st := h.status(); st.SchemaVersion != 12 {
+	if st := h.status(); st.SchemaVersion != 15 {
 		t.Fatalf("schema after migration = %d", st.SchemaVersion)
 	}
 	var role, follow string

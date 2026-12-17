@@ -130,8 +130,8 @@ func parseRoutes(path string, b []byte) (*Routes, error) {
 		if why := validName(k); why != "" {
 			return nil, bad("kind %q %s", k, why)
 		}
-		if k == inboxKind || strings.HasPrefix(k, decisionKind) {
-			return nil, bad("kind %q is aits-gw's own: inbox.file is always routed, decision.* never", k)
+		if k == inboxKind || internalKind(k) {
+			return nil, bad("kind %q is aits-gw's own: inbox.file is always routed, decision.* and item.* never", k)
 		}
 		if spec := r.Kinds[k]; spec.ExpireAfter != "" {
 			d, err := time.ParseDuration(spec.ExpireAfter)
@@ -248,8 +248,8 @@ func (r *Routes) declared(kind string) bool {
 }
 
 // routable reports whether aits-gw ever routes events of kind by a routes
-// file: decision events go straight to their executor.
-func routable(kind string) bool { return !strings.HasPrefix(kind, decisionKind) }
+// file: internal events (decision.*, item.*) go straight to their recipient.
+func routable(kind string) bool { return !internalKind(kind) }
 
 func (rule *Rule) match(kind, inbox string, fields map[string]string) bool {
 	if len(rule.Event) > 0 && !slices.Contains(rule.Event, kind) {

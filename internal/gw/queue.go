@@ -80,6 +80,7 @@ type delivery struct {
 	AckedAt    string            `json:"acked_at,omitempty"`
 	AckedHow   string            `json:"acked_how,omitempty"`
 	SourceID   string            `json:"source_id"`
+	EventID    string            `json:"-"`
 	Event      *eventView        `json:"event,omitempty"`
 }
 
@@ -116,7 +117,7 @@ func scanDelivery(row scanner, withEvent bool) (*delivery, error) {
 	if len(d.FollowUp) == 0 {
 		d.FollowUp = nil
 	}
-	d.SourceID = e.SourceID
+	d.SourceID, d.EventID = e.SourceID, e.ID
 	if withEvent {
 		if err := json.Unmarshal([]byte(payload), &e.Payload); err != nil {
 			return nil, fmt.Errorf("delivery %s: %w", d.ID, err)
@@ -235,37 +236,45 @@ func ack(ctx context.Context, db *sql.DB, id string, evidence map[string]string,
 	var d *delivery
 	err := immediate(ctx, db, func(c *sql.Conn) error {
 		var err error
-		if d, err = getDelivery(ctx, c, id); err != nil {
-			return err
-		}
-		if d.Role == roleFYI {
-			return errDelivery{"not_owner", fmt.Sprintf("delivery %s is an fyi copy: it is read when wait hands it out, never acked", id)}
-		}
-		if d.State == "acked" {
-			return errDelivery{"not_open", fmt.Sprintf("delivery %s is already acked (%s at %s)", id, d.AckedHow, d.AckedAt)}
-		}
-		if err := k.verify(d, now); err != nil {
-			return err
-		}
-		var missing []string
-		for k, want := range d.Requires {
-			if v, ok := evidence[k]; !ok || !strings.Contains(v, want) {
-				missing = append(missing, fmt.Sprintf("%s=<value containing %q>", k, want))
-			}
-		}
-		if len(missing) > 0 {
-			slices.Sort(missing)
-			return errDelivery{"missing_evidence", fmt.Sprintf("delivery %s needs --evidence %s", id, strings.Join(missing, " --evidence "))}
-		}
-		ev, _ := json.Marshal(evidence) // cannot fail: strings only
-		d.FollowUp = follow.value()
-		fu, _ := json.Marshal(d.FollowUp)
-		d.State, d.AckedAt, d.AckedHow, d.LeaseUntil = "acked", ts(now), "ack", ""
-		d.Version++
-		_, err = c.ExecContext(ctx, `UPDATE deliveries SET state = 'acked', acked_at = ?, acked_how = 'ack', evidence = ?,
-			follow_up = ?, lease_until = '', token = '', version = ? WHERE id = ?`, d.AckedAt, string(ev), string(fu), d.Version, id)
+		d, err = ackConn(ctx, c, id, evidence, follow, k, now)
 		return err
 	})
+	return d, err
+}
+
+// ackConn is ack inside c's transaction, so another change (opening an
+// item, #199) can take place with it or not at all.
+func ackConn(ctx context.Context, c *sql.Conn, id string, evidence map[string]string, follow followUp, k stepCheck, now time.Time) (*delivery, error) {
+	d, err := getDelivery(ctx, c, id)
+	if err != nil {
+		return nil, err
+	}
+	if d.Role == roleFYI {
+		return nil, errDelivery{"not_owner", fmt.Sprintf("delivery %s is an fyi copy: it is read when wait hands it out, never acked", id)}
+	}
+	if d.State == "acked" {
+		return nil, errDelivery{"not_open", fmt.Sprintf("delivery %s is already acked (%s at %s)", id, d.AckedHow, d.AckedAt)}
+	}
+	if err := k.verify(d, now); err != nil {
+		return nil, err
+	}
+	var missing []string
+	for k, want := range d.Requires {
+		if v, ok := evidence[k]; !ok || !strings.Contains(v, want) {
+			missing = append(missing, fmt.Sprintf("%s=<value containing %q>", k, want))
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return nil, errDelivery{"missing_evidence", fmt.Sprintf("delivery %s needs --evidence %s", id, strings.Join(missing, " --evidence "))}
+	}
+	ev, _ := json.Marshal(evidence) // cannot fail: strings only
+	d.FollowUp = follow.value()
+	fu, _ := json.Marshal(d.FollowUp)
+	d.State, d.AckedAt, d.AckedHow, d.LeaseUntil = "acked", ts(now), "ack", ""
+	d.Version++
+	_, err = c.ExecContext(ctx, `UPDATE deliveries SET state = 'acked', acked_at = ?, acked_how = 'ack', evidence = ?,
+		follow_up = ?, lease_until = '', token = '', version = ? WHERE id = ?`, d.AckedAt, string(ev), string(fu), d.Version, id)
 	return d, err
 }
 
