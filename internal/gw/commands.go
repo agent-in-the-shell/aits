@@ -18,7 +18,7 @@ func Root() *cli.Command {
 		&cli.Command{Name: "event", Summary: "Put and list events.", Children: []*cli.Command{eventPut(), eventList()}},
 		&cli.Command{Name: "inbox", Summary: "Compare a file inbox with its events.", Children: []*cli.Command{inboxCheck()}},
 		&cli.Command{Name: "route", Summary: "Compare the routes of inbox events with where their files went.", Children: []*cli.Command{routeCheckCommand()}},
-		serveCommand(), statusCommand(), waitCommand(), ackCommand(), releaseCommand(), forwardCommand(), resolveCommand(), queueCommand(), decisionGroup(), itemGroup(), dispatchGroup(), linkGroup())
+		serveCommand(), statusCommand(), digestCommand(), waitCommand(), ackCommand(), releaseCommand(), forwardCommand(), resolveCommand(), queueCommand(), decisionGroup(), itemGroup(), dispatchGroup(), linkGroup())
 }
 
 // storeError reports a failure to reach the gateway's files.
@@ -148,6 +148,20 @@ once recorded is kept when FILE changes. serve reads FILE again when its mtime o
 size changes; a FILE it cannot use at start is invalid_input, and later
 keeps the rules read before, reported once on stderr.
 
+Each poll also turns time into internal events (#202): an item whose
+--remind time came gets an item.reminder delivery to its owner, once; and
+while a reason holds it escalates: an item past its due time ("overdue"),
+a decision untold for --timer untold (default 26h) ("untold"), an answered
+or executing decision past its expiry ("not_closed"), an owner delivery
+queued for --timer queue (default 4h) ("queued"). An escalation tells its
+tiers in turn, one per --timer escalate (default 1h): the owner, the
+super-agent, then the health monitor, as escalation.raised deliveries (the
+health tier is read by "aits-gw digest"); something of the super-agent's,
+or a delivery of gw's own events, starts at the super-agent. Only a change
+of the object (a new version; a delivery claimed) resolves it. At the
+health tier it repeats every --timer repeat (default 24h), 3 times at
+most, then stays in the digest. Escalation clocks pause while serve was
+down for more than a minute.
 SIGTERM, SIGINT or SIGHUP stops it after the event in hand, also while it
 is still starting.
 
@@ -167,6 +181,7 @@ schema_too_new, store (exit 1).
 		Setup: func(fs *flag.FlagSet) cli.Runner {
 			given := cli.NonEmptyList(fs, "inbox", "Also copy the files under `DIR`, read-only, into inbox.file events.", "a directory")
 			routesPath := cli.NonEmpty(fs, "routes", "Also record the route of each inbox.file event from the routes `FILE`.", "a file")
+			timerFlags := cli.NonEmptyList(fs, "timer", "Set an escalation period, `KEY=DURATION`: escalate, queue, untold or repeat.", "KEY=DURATION")
 			return func(ctx context.Context, env *cli.Env, args []string) (int, error) {
 				if len(args) != 0 {
 					return 0, cli.UsageError("invalid_input", "serve takes no arguments")
@@ -184,7 +199,11 @@ schema_too_new, store (exit 1).
 				if err != nil {
 					return 0, dbError(err)
 				}
-				n, err := serve(ctx, p, dirs, *routesPath, env.Stderr)
+				t, err := parseTimers(*timerFlags)
+				if err != nil {
+					return 0, cli.UsageError("invalid_input", "%v", err)
+				}
+				n, err := serve(ctx, p, dirs, *routesPath, t, env.Stderr)
 				if err != nil {
 					return 0, dbError(err)
 				}
@@ -554,6 +573,56 @@ Errors: unknown_flag, invalid_input (exit 2); inbox, schema_too_new, store
 					fmt.Fprintf(env.Stdout, "  %s  %s\n", e.Kind, e.SourceID)
 				}
 				return 0, nil
+			}
+		},
+	}
+}
+
+func digestCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "digest",
+		Summary: "Show what the daily summary needs: untold decisions, results to relay, overdue items, anomalies, escalations.",
+		Details: `digest reads, for the super-agent's daily summary (#196 R11): decisions
+untold (the user was not asked yet), items whose result is still to relay
+to the user, open items per owner and the overdue ones, deliveries in
+anomaly, active escalations, and at_user: the escalations at the health
+tier, which the health monitor tells the user of. It reads gw.db and
+changes nothing.
+
+Output (--json): {"status":"ok","untold":[DECISION...],"to_relay":[ITEM...],
+  "overdue":[ITEM...],"open_items":{OWNER:N},"anomalies":[DELIVERY...],
+  "escalations":[ESCALATION...],"at_user":[ESCALATION...]}
+  ESCALATION: {"id","object","reason","tiers":[R...|"health"],"tier":N,
+  "version","started_at","next_at","repeats"}; tier indexes tiers.
+
+Exit codes:
+  0  Printed.
+  1  The database could not be read.
+  2  Usage error or invalid input.
+
+Errors: unknown_flag, invalid_input (exit 2); schema_too_new, store (exit 1).
+`,
+		Setup: func(*flag.FlagSet) cli.Runner {
+			return func(ctx context.Context, env *cli.Env, args []string) (int, error) {
+				if len(args) != 0 {
+					return 0, cli.UsageError("invalid_input", "digest takes no arguments")
+				}
+				return withDB(ctx, env, func(db dbHandle) error {
+					r, err := digest(ctx, db, time.Now())
+					if err != nil {
+						return err
+					}
+					if env.JSON {
+						cli.WriteJSON(env.Stdout, r)
+						return nil
+					}
+					fmt.Fprintf(env.Stdout, "untold decisions: %d\nresults to relay: %d\noverdue items: %d\nanomalies: %d\nescalations: %d (%d at the user)\n",
+						len(r.Untold), len(r.ToRelay), len(r.Overdue), len(r.Anomalies), len(r.Escalations), len(r.AtUser))
+					for _, e := range r.AtUser {
+						fmt.Fprintf(env.Stdout, "  at the user: %s %s since %s\n", e.Object, e.Reason, e.StartedAt)
+					}
+					return nil
+				})
 			}
 		},
 	}
