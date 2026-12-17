@@ -91,6 +91,42 @@ var migrations = []string{
 	// routes file does not declare its kind; such an event is routed once
 	// a routes file declares it.
 	`ALTER TABLE event_routes ADD COLUMN note TEXT NOT NULL DEFAULT ''`,
+	// 8–12: deliveries per (event, route) with a role (#197): one owner
+	// delivery per event, which is claimed and acked, and fyi copies for
+	// other routes, which are read when handed out (unread → read). version
+	// counts the accepted writes, token is the claim's, urgent is from the
+	// rule, and follow_up is what an owner's ack said comes next:
+	// {"item":ID} or {"none":REASON}. The table is rebuilt because event_id
+	// is no longer unique.
+	`CREATE TABLE deliveries_v2 (
+		id          TEXT PRIMARY KEY,
+		event_id    TEXT NOT NULL REFERENCES events (id),
+		route       TEXT NOT NULL,
+		role        TEXT NOT NULL DEFAULT 'owner' CHECK (role IN ('owner', 'fyi')),
+		state       TEXT NOT NULL CHECK (state IN ('queued', 'claimed', 'acked', 'unread', 'read')),
+		urgent      INTEGER NOT NULL DEFAULT 0,
+		version     INTEGER NOT NULL DEFAULT 1,
+		token       TEXT NOT NULL DEFAULT '',
+		requires    TEXT NOT NULL DEFAULT '{}',
+		queued_at   TEXT NOT NULL,
+		claimed_at  TEXT NOT NULL DEFAULT '',
+		lease_until TEXT NOT NULL DEFAULT '',
+		claims      INTEGER NOT NULL DEFAULT 0,
+		released    TEXT NOT NULL DEFAULT '',
+		acked_at    TEXT NOT NULL DEFAULT '',
+		acked_how   TEXT NOT NULL DEFAULT '',
+		evidence    TEXT NOT NULL DEFAULT '{}',
+		follow_up   TEXT NOT NULL DEFAULT '{}',
+		UNIQUE (event_id, route)
+	) STRICT`,
+	`INSERT INTO deliveries_v2 (id, event_id, route, state, requires, queued_at, claimed_at, lease_until,
+		claims, released, acked_at, acked_how, evidence, follow_up)
+		SELECT id, event_id, route, state, requires, queued_at, claimed_at, lease_until, claims, released,
+		acked_at, acked_how, evidence, CASE WHEN state = 'acked' THEN '{"none":"migrated"}' ELSE '{}' END
+		FROM deliveries`,
+	`DROP TABLE deliveries`,
+	`ALTER TABLE deliveries_v2 RENAME TO deliveries`,
+	`CREATE INDEX deliveries_route_state ON deliveries (route, state, queued_at)`,
 }
 
 // openDB opens dir/gw.db, creating it 0600 (P7), and migrates it to the

@@ -73,6 +73,14 @@ type Rule struct {
 	// Requires lists the evidence an ack of an event this rule routes must
 	// give: KEY → a string the value must contain, such as a link's host.
 	Requires map[string]string `json:"requires,omitempty"`
+	// Role is "owner" (the default) or "fyi" (#197). The first owner rule
+	// that matches gives the event's one owner delivery; every fyi rule that
+	// matches gives its route a copy to read, unless that route is the
+	// owner.
+	Role string `json:"role,omitempty"`
+	// Urgent hands the owner delivery out before others that have not
+	// waited too long (#197).
+	Urgent bool `json:"urgent,omitempty"`
 
 	globs []*regexp.Regexp
 }
@@ -174,6 +182,15 @@ func parseRoutes(path string, b []byte) (*Routes, error) {
 				return nil, bad("rule %d: requires key %q %s", i+1, k, why)
 			}
 		}
+		switch rule.Role {
+		case "", roleOwner:
+		case roleFYI:
+			if rule.Group != "" || len(rule.Requires) > 0 || rule.Urgent {
+				return nil, bad("rule %d: an fyi rule takes no group, requires or urgent", i+1)
+			}
+		default:
+			return nil, bad("rule %d: role %q is not owner or fyi", i+1, rule.Role)
+		}
 		if rule.Group != "" && r.Ambiguous == "" {
 			return nil, bad("rule %d has a group, so the file needs an ambiguous route", i+1)
 		}
@@ -187,7 +204,18 @@ type routed struct {
 	Route     string   `json:"route"`
 	Rule      int      `json:"rule"`
 	Ambiguous []string `json:"ambiguous,omitempty"`
+	// FYI are the routes that get a copy to read, the owner route excluded.
+	FYI    []string `json:"fyi,omitempty"`
+	Urgent bool     `json:"urgent,omitempty"`
 }
+
+// Delivery roles (#197).
+const (
+	roleOwner = "owner"
+	roleFYI   = "fyi"
+)
+
+func (rule *Rule) fyi() bool { return rule.Role == roleFYI }
 
 // requires is the evidence an ack of an event routed so must give: the
 // matching rule's, unless the route is the ambiguous one.
@@ -247,29 +275,43 @@ func (rule *Rule) match(kind, inbox string, fields map[string]string) bool {
 	return true
 }
 
-// route returns where an event of kind with this payload goes; the caller
-// checks that kind is declared.
+// route returns where an event of kind with this payload goes: its owner
+// route, by the first owner rule that matches, and the routes of the fyi
+// rules that match. The caller checks that kind is declared.
 func (r *Routes) route(kind string, payload map[string]string) routed {
 	fields, inbox := payload, ""
 	if kind == inboxKind {
 		fields, inbox = fileFields(payload), payload["inbox"]
 	}
+	to := r.owner(kind, inbox, fields)
 	for i := range r.Rules {
 		rule := &r.Rules[i]
-		if !rule.match(kind, inbox, fields) {
+		if rule.fyi() && rule.Route != to.Route && !slices.Contains(to.FYI, rule.Route) && rule.match(kind, inbox, fields) {
+			to.FYI = append(to.FYI, rule.Route)
+		}
+	}
+	slices.Sort(to.FYI)
+	return to
+}
+
+// owner is the owner part of route.
+func (r *Routes) owner(kind, inbox string, fields map[string]string) routed {
+	for i := range r.Rules {
+		rule := &r.Rules[i]
+		if rule.fyi() || !rule.match(kind, inbox, fields) {
 			continue
 		}
 		if rule.Group == "" {
-			return routed{Route: rule.Route, Rule: i + 1}
+			return routed{Route: rule.Route, Rule: i + 1, Urgent: rule.Urgent}
 		}
 		var to []string
 		for j := range r.Rules {
-			if o := &r.Rules[j]; o.Group == rule.Group && !slices.Contains(to, o.Route) && o.match(kind, inbox, fields) {
+			if o := &r.Rules[j]; o.Group == rule.Group && !o.fyi() && !slices.Contains(to, o.Route) && o.match(kind, inbox, fields) {
 				to = append(to, o.Route)
 			}
 		}
 		if len(to) == 1 {
-			return routed{Route: rule.Route, Rule: i + 1}
+			return routed{Route: rule.Route, Rule: i + 1, Urgent: rule.Urgent}
 		}
 		slices.Sort(to)
 		return routed{Route: r.Ambiguous, Rule: i + 1, Ambiguous: to}
@@ -361,7 +403,12 @@ func recordRoutes(ctx context.Context, db *sql.DB, r *Routes, now time.Time) (in
 		// The delivery first: a crash before the route is recorded routes
 		// the event again, and the delivery is not put twice.
 		if t.to.Route != "" {
-			if err := queueDelivery(ctx, db, t.id, t.to.Route, r.requires(t.to), at); err != nil {
+			if err := queueDelivery(ctx, db, t.id, t.to.Route, roleOwner, t.to.Urgent, r.requires(t.to), at); err != nil {
+				return 0, err
+			}
+		}
+		for _, fyi := range t.to.FYI {
+			if err := queueDelivery(ctx, db, t.id, fyi, roleFYI, false, nil, at); err != nil {
 				return 0, err
 			}
 		}
