@@ -700,6 +700,15 @@ is `aits-gw help` or `aits-gw COMMAND --help`.
   untold decisions, results `to_relay`, overdue items, `open_items` per
   owner, anomalies, `escalations` and `at_user` (those at the health tier)
   for the super-agent's daily summary.
+- A producer of a state-type source without a version puts each
+  observation with payload `state_of=ITEM observation=ID observed_at=TIME`
+  plus the state; gw delivers only a change from the newest observation
+  (an older one is noted `stale`, the same state `same_state`, a re-sent
+  observation id is a duplicate). A source it cannot replay is reported
+  with `aits-gw event put producer.gap --source-id ID [route=ROUTE]
+  missed=TEXT`, delivered to ROUTE (default the super-agent). Spool files
+  that are not events go to spool/rejected, and the super-agent gets an
+  item `task:check:rejected-spool`.
 - `aits-gw health [--producer NAME=DURATION] [--super-agent 6h] [--spool 5m] [--clock 5m] --json`
   checks once and fails with `unhealthy` (exit 1, one `KEY: message` per
   incident: `serve_down`, `spool_stalled`, `clock_stalled`,
